@@ -3358,7 +3358,73 @@ namespace RT64 {
 
             std::unique_ptr<Texture> texture = std::make_unique<Texture>();
             std::unique_ptr<RenderBuffer> upload;
-            TextureCache::setRGBA32(texture.get(), worker->device, worker->commandList.get(), image.rgba.data(), image.rgba.size(), image.width, image.height, image.width * 4, upload);
+            // With its mipmaps, each a box filter of the one before, for High Fidelity's filtered reads (jfgMapAt in RasterPS).
+            std::vector<std::vector<uint8_t>> levels;
+            levels.emplace_back(image.rgba);
+            uint32_t levelWidth = image.width;
+            uint32_t levelHeight = image.height;
+            while ((levelWidth > 1) || (levelHeight > 1)) {
+                const uint32_t nextWidth = std::max(levelWidth / 2, 1U);
+                const uint32_t nextHeight = std::max(levelHeight / 2, 1U);
+                const std::vector<uint8_t> &source = levels.back();
+                std::vector<uint8_t> next(size_t(nextWidth) * size_t(nextHeight) * 4);
+                for (uint32_t y = 0; y < nextHeight; y++) {
+                    const uint32_t y0 = (levelHeight > 1) ? (y * 2) : 0;
+                    const uint32_t y1 = (levelHeight > 1) ? (y * 2 + 1) : 0;
+                    for (uint32_t x = 0; x < nextWidth; x++) {
+                        const uint32_t x0 = (levelWidth > 1) ? (x * 2) : 0;
+                        const uint32_t x1 = (levelWidth > 1) ? (x * 2 + 1) : 0;
+                        for (uint32_t c = 0; c < 4; c++) {
+                            const uint32_t sum = source[(size_t(y0) * levelWidth + x0) * 4 + c] + source[(size_t(y0) * levelWidth + x1) * 4 + c] +
+                                source[(size_t(y1) * levelWidth + x0) * 4 + c] + source[(size_t(y1) * levelWidth + x1) * 4 + c];
+                            next[(size_t(y) * nextWidth + x) * 4 + c] = uint8_t((sum + 2) / 4);
+                        }
+                    }
+                }
+
+                levels.emplace_back(std::move(next));
+                levelWidth = nextWidth;
+                levelHeight = nextHeight;
+            }
+
+            const uint32_t rowAlign = 256;
+            size_t uploadSize = 0;
+            levelWidth = image.width;
+            levelHeight = image.height;
+            for (size_t l = 0; l < levels.size(); l++) {
+                uploadSize = (uploadSize + 511) & ~size_t(511);
+                uploadSize += size_t((levelWidth * 4 + rowAlign - 1) & ~(rowAlign - 1)) * levelHeight;
+                levelWidth = std::max(levelWidth / 2, 1U);
+                levelHeight = std::max(levelHeight / 2, 1U);
+            }
+
+            texture->format = RenderFormat::R8G8B8A8_UNORM;
+            texture->width = image.width;
+            texture->height = image.height;
+            texture->mipmaps = uint32_t(levels.size());
+            RenderTextureDesc mapDesc = RenderTextureDesc::Texture2D(image.width, image.height, uint32_t(levels.size()), texture->format);
+            texture->texture = worker->device->createTexture(mapDesc);
+            upload = worker->device->createBuffer(RenderBufferDesc::UploadBuffer(uploadSize));
+            worker->commandList->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(texture->texture.get(), RenderTextureLayout::COPY_DEST));
+            uint8_t *uploadBytes = reinterpret_cast<uint8_t *>(upload->map());
+            size_t uploadOffset = 0;
+            levelWidth = image.width;
+            levelHeight = image.height;
+            for (size_t l = 0; l < levels.size(); l++) {
+                uploadOffset = (uploadOffset + 511) & ~size_t(511);
+                const uint32_t pitch = (levelWidth * 4 + rowAlign - 1) & ~(rowAlign - 1);
+                for (uint32_t y = 0; y < levelHeight; y++) {
+                    memcpy(uploadBytes + uploadOffset + size_t(y) * pitch, levels[l].data() + size_t(y) * levelWidth * 4, levelWidth * 4);
+                }
+
+                worker->commandList->copyTextureRegion(RenderTextureCopyLocation::Subresource(texture->texture.get(), uint32_t(l)),
+                    RenderTextureCopyLocation::PlacedFootprint(upload.get(), texture->format, levelWidth, levelHeight, 1, pitch / 4, uploadOffset));
+                uploadOffset += size_t(pitch) * levelHeight;
+                levelWidth = std::max(levelWidth / 2, 1U);
+                levelHeight = std::max(levelHeight / 2, 1U);
+            }
+
+            upload->unmap();
             worker->commandList->barriers(RenderBarrierStage::GRAPHICS_AND_COMPUTE, RenderTextureBarrier(texture->texture.get(), RenderTextureLayout::SHADER_READ));
             jfgMaterialTextures.emplace_back(std::move(texture));
             jfgMaterialUploads.emplace_back(std::move(upload));

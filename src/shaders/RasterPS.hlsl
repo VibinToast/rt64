@@ -297,6 +297,41 @@ float4 jfgSampleMaterial(OtherMode otherMode, RenderFlags flags, float2 uv, floa
     return sampleTexture(otherMode, flags, uv, ddxUV, ddyUV, rdpTile, tile, false);
 }
 
+// JFG PORT: High Fidelity: a material map at u, v and a mipmap: a plain wrapped bilinear read (maps have mipmaps of their
+// own, and parallax asks many times per pixel, too often to inline the N64's full sampling).
+float4 jfgMapAt(float2 uv, RDPTile rdpTile, GPUTile base, uint index, int lod) {
+    Texture2D map = gTextures[NonUniformResourceIndex(index)];
+    uint width, height;
+    map.GetDimensions(width, height);
+    const int2 top = int2(width, height);
+    const float2 scale = base.tcScale * float2(top) / max(base.textureDimensions.xy, float2(1.0f, 1.0f));
+    const int2 size = max(top >> lod, int2(1, 1));
+    const float2 c = (uv * float2(rdpTile.shifts, rdpTile.shiftt) * scale - (float2(rdpTile.uls, rdpTile.ult) * scale) / 4.0f) * float2(size) / float2(top) - 0.5f;
+    const int2 i = int2(floor(c));
+    const float2 f = c - float2(i);
+    const int2 a = ((i % size) + size) % size;
+    const int2 b = (a + int2(1, 1)) % size;
+    return lerp(lerp(map.Load(int3(a.x, a.y, lod)), map.Load(int3(b.x, a.y, lod)), f.x),
+        lerp(map.Load(int3(a.x, b.y, lod)), map.Load(int3(b.x, b.y, lod)), f.x), f.y);
+}
+
+// JFG PORT: High Fidelity: how far down a map's mipmaps a pixel's footprint reaches.
+float jfgMapLod(float2 duvdx, float2 duvdy, GPUTile base, uint index, RDPTile rdpTile) {
+    uint width, height;
+    gTextures[NonUniformResourceIndex(index)].GetDimensions(width, height);
+    const float2 scale = float2(rdpTile.shifts, rdpTile.shiftt) * base.tcScale * float2(width, height) / max(base.textureDimensions.xy, float2(1.0f, 1.0f));
+    const float2 fx = duvdx * scale;
+    const float2 fy = duvdy * scale;
+    return clamp(0.5f * log2(max(max(dot(fx, fx), dot(fy, fy)), 1e-6f)), 0.0f, 9.0f);
+}
+
+// JFG PORT: ... and the map read between the two mipmaps either side of that.
+float4 jfgMapFiltered(float2 uv, float2 duvdx, float2 duvdy, RDPTile rdpTile, GPUTile base, uint index) {
+    const float lod = jfgMapLod(duvdx, duvdy, base, index, rdpTile);
+    const int low = int(floor(lod));
+    return lerp(jfgMapAt(uv, rdpTile, base, index, low), jfgMapAt(uv, rdpTile, base, index, low + 1), lod - float(low));
+}
+
 // JFG PORT: an authored normal map's direction (tangent space, green up) on the surface n: the tangent frame from how
 // the texture coordinates change across the screen against the surface (the texture's t grows downwards), mixed in by
 // strength.
@@ -326,11 +361,31 @@ float3 jfgDetailNormal(float3 n, float3 dpdx, float3 dpdy, float2 heightDeriv, f
     return normalize(abs(det) * n - grad);
 }
 
+// JFG PORT: High Fidelity, a surface with a material map: its GGX roughness squared and head-on reflectance. Its shine
+// is linear light, added after the conversion in RasterPS.
+static bool jfgPbr = false;
+static float jfgPbrA2 = 1.0f;
+static float3 jfgPbrF0 = float3(0.04f, 0.04f, 0.04f);
+static float jfgPomSun = 1.0f; // parallax: how much of the sun the surface's own relief leaves here
+
 // JFG PORT: a light's shine (Blinn-Phong) on a surface facing nb, seen from the camera; shine = strength x how shiny
-// the texture is there.
+// the texture is there. High Fidelity: GGX (height-correlated Smith, Schlick's Fresnel).
 float3 jfgShine(float3 nb, float3 p, float3 toLight, float3 color, float shine, float sharpness) {
     if ((shine <= 0.0f) || (dot(nb, toLight) <= 0.0f)) {
         return float3(0.0f, 0.0f, 0.0f);
+    }
+
+    if (jfgPbr) {
+        const float3 pv = normalize(jfgFrame[0].camera.xyz - p);
+        const float3 ph = normalize(toLight + pv);
+        const float nl = saturate(dot(nb, toLight));
+        const float nv = max(dot(nb, pv), 1e-3f);
+        const float nh = saturate(dot(nb, ph));
+        const float d = nh * nh * (jfgPbrA2 - 1.0f) + 1.0f;
+        const float dist = jfgPbrA2 / max(3.14159265f * d * d, 1e-5f);
+        const float vis = 0.5f / max(nl * sqrt(nv * nv * (1.0f - jfgPbrA2) + jfgPbrA2) + nv * sqrt(nl * nl * (1.0f - jfgPbrA2) + jfgPbrA2), 1e-4f);
+        const float3 fresnel = jfgPbrF0 + (1.0f - jfgPbrF0) * pow(1.0f - saturate(dot(toLight, ph)), 5.0f);
+        return pow(max(color, 0.0f), 2.2f) * shine * min(dist * vis, 32.0f) * fresnel * nl;
     }
 
     const float3 v = normalize(jfgFrame[0].camera.xyz - p);
@@ -514,7 +569,69 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
         
         const GPUTile gpuTile = GPUTiles[globalTileIndex];
-        const float2 textureUV = gpuTileFlagHighRes(gpuTile.flags) ? vertexUV : lowResUV;
+        float2 textureUV = gpuTileFlagHighRes(gpuTile.flags) ? vertexUV : lowResUV;
+        // JFG PORT: High Fidelity: parallax occlusion on the level, from the height in the normal map's alpha: the view's
+        // ray stepped down through it (u and v change across the surface by the gradients gradU and gradV), then towards
+        // the sun from what it hit for the relief's own shadow.
+        const uint jfgPomSlot = gpuTile.jfgMaterial & 0x3FF;
+        const bool jfgMapWraps = ((rdpTile.cms & G_TX_CLAMP) == 0) && ((rdpTile.cmt & G_TX_CLAMP) == 0); // jfgMapAt only wraps
+        if ((gConstants.padding.x & RASTER_JFG_LINEAR) && (gConstants.padding.x & RASTER_JFG_LEVEL) && jfgMapWraps && (jfgPomSlot != 0) && (jfgFrame[0].maps.x > 0.0f) && (vertexWorldPos.w > 0.5f)) {
+            const float3 pomToCamera = jfgFrame[0].camera.xyz - vertexWorldPos.xyz;
+            const float pomFade = saturate(1.6f - length(pomToCamera) / 600.0f);
+            const float3 pomDpdx = ddx(vertexWorldPos.xyz);
+            const float3 pomDpdy = ddy(vertexWorldPos.xyz);
+            const float3 pomR1 = cross(pomDpdy, jfgFlatNormal);
+            const float3 pomR2 = cross(jfgFlatNormal, pomDpdx);
+            const float pomDet = dot(pomDpdx, pomR1);
+            if ((pomFade > 0.0f) && (abs(pomDet) > 1e-8f)) {
+                const float3 gradU = (pomR1 * ddxVertexUV.x + pomR2 * ddyVertexUV.x) / pomDet;
+                const float3 gradV = (pomR1 * ddxVertexUV.y + pomR2 * ddyVertexUV.y) / pomDet;
+                const float3 pomView = normalize(pomToCamera);
+                const float pomDepth = 6.0f * pomFade; // world units at height 0
+                const float pomCos = max(dot(pomView, jfgFlatNormal), 0.35f);
+                const float2 pomStep = float2(dot(pomView, gradU), dot(pomView, gradV)) * (-pomDepth / pomCos);
+                const uint pomIndex = JFG_MATERIAL_BASE + jfgPomSlot - 1;
+                float pomT = 0.0f;
+                float pomPrevT = 0.0f;
+                float pomPrevGap = 0.0f;
+                const int pomLod = int(jfgMapLod(ddxVertexUV, ddyVertexUV, gpuTile, pomIndex, rdpTile) + 0.5f);
+                float pomGap = 1.0f - jfgMapAt(textureUV, rdpTile, gpuTile, pomIndex, pomLod).a;
+                if (pomGap > 0.002f) {
+                    const int PomSteps = 14;
+                    pomPrevGap = -pomGap;
+                    for (int i = 1; i <= PomSteps; i++) {
+                        pomPrevT = pomT;
+                        pomT = float(i) / float(PomSteps);
+                        const float below = 1.0f - jfgMapAt(textureUV + pomStep * pomT, rdpTile, gpuTile, pomIndex, pomLod).a;
+                        pomGap = pomT - below;
+                        if (pomGap >= 0.0f) {
+                            break;
+                        }
+
+                        pomPrevGap = pomGap;
+                    }
+
+                    if (pomGap >= 0.0f) {
+                        pomT = lerp(pomPrevT, pomT, saturate(-pomPrevGap / max(pomGap - pomPrevGap, 1e-4f)));
+                    }
+
+                    textureUV += pomStep * pomT;
+                    if (jfgFrame[0].sunDir.w > 0.5f) {
+                        const float3 pomSun = jfgFrame[0].sunDir.xyz;
+                        const float2 sunStep = float2(dot(pomSun, gradU), dot(pomSun, gradV)) * (pomDepth / max(dot(pomSun, jfgFlatNormal), 0.2f));
+                        float pomBlock = 0.0f;
+                        for (int i = 1; i <= 5; i++) {
+                            const float f = pomT * float(i) / 5.0f;
+                            const float top = jfgMapAt(textureUV + sunStep * f, rdpTile, gpuTile, pomIndex, pomLod).a;
+                            pomBlock = max(pomBlock, (top - (1.0f - pomT + f)) * 6.0f);
+                        }
+
+                        jfgPomSun = 1.0f - 0.8f * saturate(pomBlock);
+                    }
+                }
+            }
+        }
+
         texVal0 = sampleTexture(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, false);
         jfgHighlight = gpuTileFlagJfgHighlight(gpuTile.flags);
         if (gpuTile.jfgMaterial != 0) {
@@ -526,12 +643,14 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             }
 
             if ((normalSlot != 0) && (jfgFrame[0].maps.x > 0.0f)) {
-                jfgNormalMap = jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1);
+                jfgNormalMap = ((gConstants.padding.x & RASTER_JFG_LINEAR) && jfgMapWraps) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1)
+                    : jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1);
                 jfgHasNormalMap = true;
             }
 
             if ((specularSlot != 0) && (jfgFrame[0].maps.y > 0.0f)) {
-                jfgSpecularMap = jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1);
+                jfgSpecularMap = ((gConstants.padding.x & RASTER_JFG_LINEAR) && jfgMapWraps) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1)
+                    : jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1);
                 jfgHasSpecularMap = true;
             }
         }
@@ -579,6 +698,20 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     const float jfgShineStrengthChar = jfgHasSpecularMap ? jfgShineStrength : (jfgF.characters.x * lerp(0.25f, 1.0f, jfgTexLum));
     const float jfgSharpnessChar = jfgHasSpecularMap ? jfgSharpness : max(jfgF.characters.y, 1.0f);
     float3 jfgSpecular = float3(0.0f, 0.0f, 0.0f);
+    // JFG PORT: High Fidelity: a surface with a material map is shaded physically: roughness from the map, widened where
+    // the surface direction changes fast across a pixel so highlights don't sparkle (Kaplanyan's specular anti-aliasing).
+    jfgPbr = ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && jfgHasSpecularMap;
+    const float jfgMetal = jfgPbr ? jfgSpecularMap.b : 0.0f;
+    const float jfgMapAO = jfgPbr ? jfgSpecularMap.a : 1.0f;
+    if (jfgPbr) {
+        const float rough = max(1.0f - jfgSpecularMap.g, 0.05f);
+        const float3 dndx = ddx(jfgNormal);
+        const float3 dndy = ddy(jfgNormal);
+        const float widen = min(0.5f * (dot(dndx, dndx) + dot(dndy, dndy)), 0.18f);
+        jfgPbrA2 = saturate(rough * rough * rough * rough + widen);
+        jfgPbrF0 = lerp(float3(0.04f, 0.04f, 0.04f), pow(max(texVal0.rgb, 0.0f), 2.2f), jfgMetal);
+    }
+
     float3 jfgShadedNormal = jfgNormal; // the direction the lights saw, bumps included (the debug view)
 
     // Color combiner.
@@ -700,7 +833,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
 
         if (jfgF.sunDir.w > 0.5f) {
-            const float3 sun = jfgF.sunColor.rgb * jfgSunVisibility(vertexWorldPos.xyz, jfgFlatNormal, darkness);
+            const float3 sun = jfgF.sunColor.rgb * jfgSunVisibility(vertexWorldPos.xyz, jfgFlatNormal, darkness) * jfgPomSun;
             added += sun * saturate(dot(nb, jfgF.sunDir.xyz));
             jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, sun, jfgShineStrength, jfgSharpness);
         }
@@ -784,7 +917,10 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     blInputs.fogColor = instanceRDPParams[instanceIndex].fogColor;
     blInputs.shadeAlpha = shadeColor.a;
     resultColor = Blender::run(otherMode, rp.flags, blInputs, combinerColor, false);
-    resultColor.rgb += jfgSpecular; // JFG PORT: shine goes on top of the texture, not into it
+    if (!jfgPbr) {
+        resultColor.rgb += jfgSpecular; // JFG PORT: shine goes on top of the texture, not into it
+    }
+
     resultColor.rgb += jfgEmission * jfgFrame[0].maps.z; // JFG PORT: ... and so does an emission map's light
 #ifdef JFG_RAY_QUERY
     // JFG PORT: ray-traced reflections: on surfaces with a specular map (its strength, Schlick's Fresnel from 4 %) and on
@@ -900,6 +1036,18 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     if (gConstants.padding.x & RASTER_JFG_LINEAR) {
         const float3 c = max(resultColor.rgb, 0.0f);
         resultColor.rgb = lerp(c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f), step(0.04045f, c));
+        if (jfgPbr) {
+            // Metals have no diffuse colour, and the map's occlusion dims what isn't direct light; the sky's reflection
+            // stands in for an environment (the sky's colour, less towards the ground, rougher means duller).
+            const float3 skyLinear = pow(max(jfgFrame[0].sky.rgb, 0.0f), 2.2f);
+            const float3 toCamera = normalize(jfgFrame[0].camera.xyz - vertexWorldPos.xyz);
+            const float3 mirror = reflect(-toCamera, normalize(jfgShadedNormal));
+            const float3 envColor = skyLinear * lerp(0.25f, 1.0f, saturate(mirror.y * 0.5f + 0.5f));
+            const float rough = sqrt(sqrt(jfgPbrA2));
+            const float grazing = pow(1.0f - saturate(dot(toCamera, normalize(jfgShadedNormal))), 5.0f);
+            const float3 envFresnel = jfgPbrF0 + (max((1.0f - rough).xxx, jfgPbrF0) - jfgPbrF0) * grazing;
+            resultColor.rgb = resultColor.rgb * (1.0f - jfgMetal) * jfgMapAO * (1.0f - envFresnel) + jfgSpecular + envColor * envFresnel * jfgMapAO * (1.0f - 0.5f * rough);
+        }
     }
 
     return true;
