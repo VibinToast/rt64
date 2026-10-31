@@ -105,6 +105,9 @@ namespace RT64 {
         RenderPipeline *postBlendDitherNoiseSubNegativePipeline = nullptr;
         RenderPipeline *ssaoPipeline = nullptr; // JFG PORT
         RenderPipeline *ssaoBlurPipeline = nullptr; // JFG PORT: bloom layout
+        RenderPipeline *hifiMeasurePipeline = nullptr; // JFG PORT: High Fidelity, bloom layout
+        RenderPipeline *hifiExposePipeline = nullptr;
+        RenderPipeline *hifiTonemapPipeline = nullptr;
         RenderPipeline *fogPipeline = nullptr; // JFG PORT
         RenderPipeline *vignettePipeline = nullptr; // JFG PORT
         // JFG PORT: shadow maps for the nearest lights (recordJfgShadows, JfgShadow.hlsli). The level's and the
@@ -137,6 +140,10 @@ namespace RT64 {
         std::unique_ptr<JfgProbeDescriptorSet> jfgProbeSet;
         uint32_t jfgProbeFrame = 0;
         float jfgViewTanHalfFovY = 0.0f; // the level camera's (endFramebuffers)
+        std::unique_ptr<RenderTexture> hifiPicture; // JFG PORT: High Fidelity: the scene's light, read by the tone map
+        uint32_t hifiPictureWidth = 0;
+        uint32_t hifiPictureHeight = 0;
+        RenderTexture *hifiMeasured = nullptr; // the 1 x 1 target that holds a measurement
         std::unique_ptr<RenderTexture> jfgReflectPicture; // the last frame's 3D picture for ray-traced reflections (t76)
         uint32_t jfgReflectWidth = 0, jfgReflectHeight = 0;
         RenderFormat jfgReflectFormat = RenderFormat::UNKNOWN;

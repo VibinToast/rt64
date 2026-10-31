@@ -18,6 +18,13 @@ namespace interop {
         uint directionX;    // blur: 1 for the horizontal pass
         uint directionY;    // blur: 1 for the vertical pass
         uint padding;
+        // High Fidelity (BLOOM_EXPOSE, BLOOM_TONEMAP). measure uses intensity as its blend amount.
+        float exposureBias; // expose: a multiplier on the adapted exposure
+        float saturation;   // tone map: colour grade
+        float gamma;        // tone map: colour grade, 1 = none
+        float padding2;
+        float liftR, liftG, liftB, padding3; // tone map: added to the shadows
+        float gainR, gainG, gainB, padding4; // tone map: multiplied
     };
 #ifdef HLSL_CPU
 };

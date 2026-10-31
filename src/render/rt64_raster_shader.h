@@ -86,6 +86,9 @@ namespace RT64 {
         std::unique_ptr<RenderPipeline> ssaoRayPipeline; // JFG PORT: ray-traced, when the device has inline ray queries
         std::unique_ptr<RenderPipeline> jfgShadowPipeline; // JFG PORT: the lights' shadow maps (JfgShadowVS)
         std::unique_ptr<RenderPipeline> ssaoBlurPipeline; // JFG PORT: bloom layout
+        std::unique_ptr<RenderPipeline> hifiMeasurePipeline; // JFG PORT: High Fidelity, bloom layout
+        std::unique_ptr<RenderPipeline> hifiExposePipeline;
+        std::unique_ptr<RenderPipeline> hifiTonemapPipeline;
         std::unique_ptr<RenderPipeline> fogPipeline; // JFG PORT
         std::unique_ptr<RenderPipeline> vignettePipeline; // JFG PORT
         std::unique_ptr<RenderPipelineLayout> bloomPipelineLayout; // JFG PORT

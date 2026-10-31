@@ -1,3 +1,5 @@
+#include <atomic>
+#include <cstdlib>
 //
 // RT64
 //
@@ -28,6 +30,9 @@ namespace plume {
     extern std::unique_ptr<RenderInterface> CreateVulkanInterface();
 #endif
 }
+
+extern std::atomic<int> rt64_jfg_float_target; // JFG PORT: rt64_render_target.cpp
+extern std::atomic<int> rt64_jfg_float_wanted;
 
 namespace RT64 {
     // Constants
@@ -314,6 +319,13 @@ namespace RT64 {
         default:
             usesHDR = false;
             break;
+        }
+
+        // JFG PORT: High Fidelity draws into float targets (JFG_HIFI wins over the option); coverage then uses HDR's range.
+        const char *jfgHifi = std::getenv("JFG_HIFI");
+        ::rt64_jfg_float_target.store(((jfgHifi != nullptr) ? (std::atoi(jfgHifi) != 0) : (::rt64_jfg_float_wanted.load() != 0)) ? 1 : 0);
+        if (::rt64_jfg_float_target.load() != 0) {
+            usesHDR = true;
         }
 
         // Call the init hook if one was attached.

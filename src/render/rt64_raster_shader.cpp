@@ -35,6 +35,10 @@
 #include "shaders/BloomBlurPS.hlsl.spirv.h"
 #include "shaders/BloomCompositePS.hlsl.spirv.h"
 #include "shaders/SsaoBlurPS.hlsl.spirv.h"
+#include "shaders/HifiMeasurePS.hlsl.spirv.h"
+#include "shaders/HifiMeasurePSMS.hlsl.spirv.h"
+#include "shaders/HifiExposePS.hlsl.spirv.h"
+#include "shaders/HifiTonemapPS.hlsl.spirv.h"
 #ifdef _WIN32
 #   include "shaders/RasterPSLibrary.hlsl.dxil.h"
 #   include "shaders/RasterPSLibraryMS.hlsl.dxil.h"
@@ -61,6 +65,10 @@
 #   include "shaders/BloomBlurPS.hlsl.dxil.h"
 #   include "shaders/BloomCompositePS.hlsl.dxil.h"
 #   include "shaders/SsaoBlurPS.hlsl.dxil.h"
+#   include "shaders/HifiMeasurePS.hlsl.dxil.h"
+#   include "shaders/HifiMeasurePSMS.hlsl.dxil.h"
+#   include "shaders/HifiExposePS.hlsl.dxil.h"
+#   include "shaders/HifiTonemapPS.hlsl.dxil.h"
 #elif defined(__APPLE__)
 #   include "shaders/RasterPSDynamic.hlsl.metal.h"
 #   include "shaders/RasterPSDynamicMS.hlsl.metal.h"
@@ -86,6 +94,10 @@
 #   include "shaders/BloomBlurPS.hlsl.metal.h"
 #   include "shaders/BloomCompositePS.hlsl.metal.h"
 #   include "shaders/SsaoBlurPS.hlsl.metal.h"
+#   include "shaders/HifiMeasurePS.hlsl.metal.h"
+#   include "shaders/HifiMeasurePSMS.hlsl.metal.h"
+#   include "shaders/HifiExposePS.hlsl.metal.h"
+#   include "shaders/HifiTonemapPS.hlsl.metal.h"
 #endif
 #include "shared/rt64_raster_params.h"
 #include "shared/rt64_jfg_bloom.h"
@@ -784,6 +796,9 @@ namespace RT64 {
         std::unique_ptr<RenderShader> bloomBlurShader;
         std::unique_ptr<RenderShader> bloomCompositeShader;
         std::unique_ptr<RenderShader> ssaoBlurShader;
+        std::unique_ptr<RenderShader> hifiMeasureShader;
+        std::unique_ptr<RenderShader> hifiExposeShader;
+        std::unique_ptr<RenderShader> hifiTonemapShader;
         switch (shaderFormat) {
 #   ifdef _WIN32
         case RenderShaderFormat::DXIL:
@@ -791,6 +806,9 @@ namespace RT64 {
             bloomBlurShader = device->createShader(BloomBlurPSBlobDXIL, std::size(BloomBlurPSBlobDXIL), "PSMain", shaderFormat);
             bloomCompositeShader = device->createShader(BloomCompositePSBlobDXIL, std::size(BloomCompositePSBlobDXIL), "PSMain", shaderFormat);
             ssaoBlurShader = device->createShader(SsaoBlurPSBlobDXIL, std::size(SsaoBlurPSBlobDXIL), "PSMain", shaderFormat);
+            hifiMeasureShader = useMSAA ? device->createShader(HifiMeasurePSMSBlobDXIL, std::size(HifiMeasurePSMSBlobDXIL), "PSMain", shaderFormat) : device->createShader(HifiMeasurePSBlobDXIL, std::size(HifiMeasurePSBlobDXIL), "PSMain", shaderFormat);
+            hifiExposeShader = device->createShader(HifiExposePSBlobDXIL, std::size(HifiExposePSBlobDXIL), "PSMain", shaderFormat);
+            hifiTonemapShader = device->createShader(HifiTonemapPSBlobDXIL, std::size(HifiTonemapPSBlobDXIL), "PSMain", shaderFormat);
             break;
 #   endif
         case RenderShaderFormat::SPIRV:
@@ -798,6 +816,9 @@ namespace RT64 {
             bloomBlurShader = device->createShader(BloomBlurPSBlobSPIRV, std::size(BloomBlurPSBlobSPIRV), "PSMain", shaderFormat);
             bloomCompositeShader = device->createShader(BloomCompositePSBlobSPIRV, std::size(BloomCompositePSBlobSPIRV), "PSMain", shaderFormat);
             ssaoBlurShader = device->createShader(SsaoBlurPSBlobSPIRV, std::size(SsaoBlurPSBlobSPIRV), "PSMain", shaderFormat);
+            hifiMeasureShader = useMSAA ? device->createShader(HifiMeasurePSMSBlobSPIRV, std::size(HifiMeasurePSMSBlobSPIRV), "PSMain", shaderFormat) : device->createShader(HifiMeasurePSBlobSPIRV, std::size(HifiMeasurePSBlobSPIRV), "PSMain", shaderFormat);
+            hifiExposeShader = device->createShader(HifiExposePSBlobSPIRV, std::size(HifiExposePSBlobSPIRV), "PSMain", shaderFormat);
+            hifiTonemapShader = device->createShader(HifiTonemapPSBlobSPIRV, std::size(HifiTonemapPSBlobSPIRV), "PSMain", shaderFormat);
             break;
 #   ifdef __APPLE__
         case RenderShaderFormat::METAL:
@@ -805,6 +826,9 @@ namespace RT64 {
             bloomBlurShader = device->createShader(BloomBlurPSBlobMSL, std::size(BloomBlurPSBlobMSL), "PSMain", shaderFormat);
             bloomCompositeShader = device->createShader(BloomCompositePSBlobMSL, std::size(BloomCompositePSBlobMSL), "PSMain", shaderFormat);
             ssaoBlurShader = device->createShader(SsaoBlurPSBlobMSL, std::size(SsaoBlurPSBlobMSL), "PSMain", shaderFormat);
+            hifiMeasureShader = useMSAA ? device->createShader(HifiMeasurePSMSBlobMSL, std::size(HifiMeasurePSMSBlobMSL), "PSMain", shaderFormat) : device->createShader(HifiMeasurePSBlobMSL, std::size(HifiMeasurePSBlobMSL), "PSMain", shaderFormat);
+            hifiExposeShader = device->createShader(HifiExposePSBlobMSL, std::size(HifiExposePSBlobMSL), "PSMain", shaderFormat);
+            hifiTonemapShader = device->createShader(HifiTonemapPSBlobMSL, std::size(HifiTonemapPSBlobMSL), "PSMain", shaderFormat);
             break;
 #   endif
         default:
@@ -834,6 +858,21 @@ namespace RT64 {
             bloomDesc.pixelShader = bloomBlurShader.get();
             bloomBlurPipeline = device->createGraphicsPipeline(bloomDesc);
 
+            // JFG PORT: High Fidelity's 1 x 1 average brightness, blended over time.
+            if (hifiMeasureShader != nullptr) {
+                RenderGraphicsPipelineDesc measureDesc = bloomDesc;
+                measureDesc.pixelShader = hifiMeasureShader.get();
+                RenderBlendDesc &measureBlend = measureDesc.renderTargetBlend[0];
+                measureBlend.blendEnabled = true;
+                measureBlend.srcBlend = RenderBlend::SRC_ALPHA;
+                measureBlend.dstBlend = RenderBlend::INV_SRC_ALPHA;
+                measureBlend.blendOp = RenderBlendOperation::ADD;
+                measureBlend.srcBlendAlpha = RenderBlend::ONE;
+                measureBlend.dstBlendAlpha = RenderBlend::ZERO;
+                measureBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                hifiMeasurePipeline = device->createGraphicsPipeline(measureDesc);
+            }
+
             // Composite: into the scene's colour target (with its read-only depth bound), added to what is there.
             bloomDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
             bloomDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
@@ -855,6 +894,19 @@ namespace RT64 {
                 bloomBlend.srcBlend = RenderBlend::ZERO;
                 bloomBlend.dstBlend = RenderBlend::SRC_COLOR;
                 ssaoBlurPipeline = device->createGraphicsPipeline(bloomDesc);
+            }
+
+            // JFG PORT: High Fidelity: exposure multiplies the scene (as the occlusion does); the tone map replaces its colour.
+            if (hifiExposeShader != nullptr) {
+                bloomDesc.pixelShader = hifiExposeShader.get();
+                hifiExposePipeline = device->createGraphicsPipeline(bloomDesc);
+            }
+
+            if (hifiTonemapShader != nullptr) {
+                bloomDesc.pixelShader = hifiTonemapShader.get();
+                bloomBlend.srcBlend = RenderBlend::ONE;
+                bloomBlend.dstBlend = RenderBlend::ZERO;
+                hifiTonemapPipeline = device->createGraphicsPipeline(bloomDesc);
             }
         }
     }

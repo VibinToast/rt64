@@ -810,7 +810,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
 
         if (amount > 0.004f) {
-            const float4 mirrored = jfgReflection(vertexWorldPos.xyz, rn, rf);
+            float4 mirrored = jfgReflection(vertexWorldPos.xyz, rn, rf);
+            if (gConstants.padding.x & RASTER_JFG_LINEAR) { // High Fidelity: that picture is linear light already
+                mirrored.rgb = pow(max(mirrored.rgb, 0.0f), 1.0f / 2.2f);
+            }
+
             resultColor.rgb = lerp(resultColor.rgb, mirrored.rgb, amount * mirrored.a);
             resultColor.a = lerp(resultColor.a, 1.0f, waterAmount * mirrored.a);
         }
@@ -891,7 +895,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 
         resultColor.rgb = lerp(resultColor.rgb, float3(1.0f, 0.0f, 0.0f), shadow);
     }
-    
+
+    // JFG PORT: High Fidelity: the game's sRGB colours as linear light, for what blends after this and the tone map.
+    if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+        const float3 c = max(resultColor.rgb, 0.0f);
+        resultColor.rgb = lerp(c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f), step(0.04045f, c));
+    }
+
     return true;
 }
 

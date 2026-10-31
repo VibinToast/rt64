@@ -14,7 +14,7 @@
 
 [[vk::push_constant]] ConstantBuffer<BloomCB> gConstants : register(b0);
 
-#if defined(BLOOM_EXTRACT) && defined(MULTISAMPLING)
+#if (defined(BLOOM_EXTRACT) || defined(BLOOM_MEASURE)) && defined(MULTISAMPLING)
 Texture2DMS<float4> gInput : register(t1);
 float3 loadInput(int2 p) { return gInput.Load(p, 0).rgb; }
 void inputSize(out uint w, out uint h) { uint s; gInput.GetDimensions(w, h, s); }
@@ -23,6 +23,20 @@ Texture2D<float4> gInput : register(t1);
 float3 loadInput(int2 p) { return gInput.Load(int3(p, 0)).rgb; }
 void inputSize(out uint w, out uint h) { gInput.GetDimensions(w, h); }
 #endif
+
+float3 hifiLinearToSrgb(float3 c) {
+    c = saturate(c);
+    return lerp(c * 12.92f, 1.055f * pow(max(c, 1e-5f), 1.0f / 2.4f) - 0.055f, step(0.0031308f, c));
+}
+
+// Stephen Hill's fit of the ACES RRT and sRGB ODT, in linear sRGB.
+float3 hifiAces(float3 c) {
+    const float3x3 toAces = float3x3(0.59719f, 0.35458f, 0.04823f, 0.07600f, 0.90834f, 0.01566f, 0.02840f, 0.13383f, 0.83777f);
+    const float3x3 fromAces = float3x3(1.60475f, -0.53108f, -0.07367f, -0.10208f, 1.10813f, -0.00605f, -0.00327f, -0.07276f, 1.07602f);
+    c = mul(toAces, c);
+    c = (c * (c + 0.0245786f) - 0.000090537f) / (c * (0.983729f * c + 0.4329510f) + 0.238081f);
+    return saturate(mul(fromAces, c));
+}
 
 float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
     uint width, height;
@@ -51,6 +65,31 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     soft = (soft * soft) / (4.0f * knee);
     const float contribution = max(soft, brightness - gConstants.threshold) / max(brightness, 1e-4f);
     return float4(color * contribution, 1.0f);
+#elif defined(BLOOM_MEASURE)
+    // The picture's average log brightness from a 16 x 16 grid, blended into the 1 x 1 target over time (eye adaptation).
+    float sum = 0.0f;
+    [unroll]
+    for (int y = 0; y < 16; y++) {
+        [unroll]
+        for (int x = 0; x < 16; x++) {
+            const float3 c = loadInput(int2((x * 2 + 1) * width / 32, (y * 2 + 1) * height / 32));
+            sum += log(max(dot(c, float3(0.2126f, 0.7152f, 0.0722f)), 1e-3f));
+        }
+    }
+
+    return float4(sum.xxx / 256.0f, gConstants.intensity);
+#elif defined(BLOOM_EXPOSE)
+    // Multiplied into the scene: middle grey at the average, within limits so dark and bright places keep their mood.
+    const float exposure = clamp(0.18f / exp(loadInput(int2(0, 0)).r), 0.35f, 2.5f) * gConstants.exposureBias;
+    return float4(exposure.xxx, 1.0f);
+#elif defined(BLOOM_TONEMAP)
+    // Scene light -> display colour; the HUD then draws over it as it always did.
+    float3 c = hifiAces(loadInput(p));
+    c = c * float3(gConstants.gainR, gConstants.gainG, gConstants.gainB) + float3(gConstants.liftR, gConstants.liftG, gConstants.liftB) * (1.0f - c);
+    const float luma = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+    c = max(lerp(luma.xxx, c, gConstants.saturation), 0.0f);
+    c = pow(saturate(c), 1.0f / max(gConstants.gamma, 0.1f));
+    return float4(hifiLinearToSrgb(c), 1.0f);
 #elif defined(BLOOM_BLUR)
     const float sigma = max(gConstants.sigma, 0.5f);
     const int taps = int(ceil(sigma * 3.0f));

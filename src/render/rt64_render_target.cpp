@@ -1,3 +1,4 @@
+#include <atomic>
 //
 // RT64
 //
@@ -17,6 +18,9 @@
 #include "rt64_raster_shader.h"
 
 #define PRINT_CONSTRUCTOR_DESTRUCTOR 0
+
+std::atomic<int> rt64_jfg_float_target{ 0 }; // JFG PORT: fixed when the renderer starts (rt64_application.cpp)
+std::atomic<int> rt64_jfg_float_wanted{ 0 }; // JFG PORT: the option, from the port
 
 namespace RT64 {
     // RenderTarget
@@ -541,6 +545,10 @@ namespace RT64 {
     }
 
     RenderFormat RenderTarget::colorBufferFormat(bool usesHDR) {
+        if (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0) {
+            return RenderFormat::R16G16B16A16_FLOAT; // JFG PORT: High Fidelity, decided once before the device starts
+        }
+
         return usesHDR ? RenderFormat::R16G16B16A16_UNORM : RenderFormat::R8G8B8A8_UNORM;
     }
 

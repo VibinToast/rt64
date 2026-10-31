@@ -86,6 +86,15 @@ std::atomic<int> rt64_jfg_pixel_lights{ 0 };   // the game's lights on the level
 std::atomic<int> rt64_jfg_debug_world{ 0 };    // show the world position as colour (RasterPS; F9 Lighting tab, RT64_JFG_DEBUG_WORLD)
 std::atomic<int> rt64_jfg_debug_shadow{ 0 };   // paint the casters' shadows red (RasterPS; F9 Lighting tab)
 std::atomic<int> rt64_jfg_debug_normal{ 0 };   // show the surface direction as colour (RasterPS; F9 Lighting tab)
+// JFG PORT: High Fidelity: linear light in float targets, tone mapped right before the HUD (submitRasterScene).
+extern std::atomic<int> rt64_jfg_float_target; // rt64_render_target.cpp
+std::atomic<int> rt64_jfg_hifi{ 0 };
+std::atomic<float> rt64_jfg_hifi_exposure{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_bloom{ 0.3f };
+std::atomic<float> rt64_jfg_hifi_saturation{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_gamma{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_lift[3];
+std::atomic<float> rt64_jfg_hifi_gain[3] = { 1.0f, 1.0f, 1.0f };
 std::atomic<int> rt64_jfg_ray_shadows{ 0 };    // ray tracing on, when the GPU can: the ray-traced ubershader and the scene's structure (recordJfgScene)
 std::atomic<int> rt64_jfg_unlit_objects{ 0 };  // objects the game draws unlit are lit like the level (RASTER_JFG_UNLIT)
 std::atomic<float> rt64_jfg_facing{ 0.0f };    // how much the level lighting depends on facing the light, 0-1 (RasterPS)
@@ -688,6 +697,11 @@ namespace RT64 {
         return true;
     }
     
+    // JFG PORT: an sRGB colour channel as linear light (High Fidelity).
+    static float hifiToLinear(float c) {
+        return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    }
+
     void FramebufferRenderer::submitRasterScene(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, const RasterScene &rasterScene, bool &depthState) {
         InstanceDrawCall::Type previousCallType = InstanceDrawCall::Type::Unknown;
         bool previousVertexTestZ = false;
@@ -769,6 +783,10 @@ namespace RT64 {
             targetsPresent && (fbStorage->colorWriteDepthRead != nullptr) && !jfgPausedAny;
         bool fogScene = false;
         bool vignetteScene = false;
+        const bool hifiWanted = (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0) &&
+            (hifiMeasurePipeline != nullptr) && (hifiExposePipeline != nullptr) && (hifiTonemapPipeline != nullptr) && (bloomCompositePipeline != nullptr) &&
+            targetsPresent && (fbStorage->colorWriteDepthRead != nullptr) && !jfgPausedAny;
+        bool hifiScene = false; // JFG PORT: the game's picture during play, in linear light up to the HUD
         const uint32_t SsaoMinDepthWrites = 12;
         const uint32_t sceneDrawCount = uint32_t(rasterScene.instanceIndices.size());
         uint32_t ssaoPosition = UINT32_MAX;
@@ -791,7 +809,7 @@ namespace RT64 {
         int32_t sceneTop = INT32_MAX, sceneBottom = INT32_MIN; // vertical extent of the scene's depth-writing draws
         // The projection of the last perspective draw that wrote depth (the ambient occlusion pass rebuilds positions with it).
         float ssaoTanHalfFovY = 0.0f, ssaoNear = 0.0f, ssaoFar = 0.0f;
-        if (ssaoOn || bloomOn || sidesWide || fogWanted || vignetteWanted) {
+        if (ssaoOn || bloomOn || sidesWide || fogWanted || vignetteWanted || hifiWanted) {
             uint32_t depthWrites = 0;
             uint32_t fogBlendWrites = 0; // depth-writing draws whose blender mixes in the fog colour (the game's own fog)
             uint32_t lastWritePosition = 0;
@@ -836,7 +854,6 @@ namespace RT64 {
             }
             if (depthWrites >= SsaoMinDepthWrites) {
                 ssaoPosition = ssaoOn ? (lastWritePosition + 1) : UINT32_MAX;
-                bloomPosition = bloomOn ? hudPosition : UINT32_MAX;
                 const bool fullHeight = uint64_t(std::max(sceneBottom - sceneTop, 0)) * 10ULL >= uint64_t(fbStorage->colorTarget->height) * 9ULL;
                 // The level's own fog shows when its scenery blends with the fog colour and the fog lies within the far plane.
                 const bool gameFog = (fogBlendWrites > 0) && (rt64_jfg_fog_blocked.load(std::memory_order_relaxed) != 0);
@@ -844,9 +861,11 @@ namespace RT64 {
                     rt64_jfg_fog_game_scenes.fetch_add(1, std::memory_order_relaxed);
                 }
 
+                hifiScene = hifiWanted && fullHeight;
+                bloomPosition = (bloomOn || hifiScene) ? hudPosition : UINT32_MAX;
                 fogScene = fogWanted && fullHeight && !gameFog;
                 vignetteScene = vignetteWanted && fullHeight;
-                if (bloomOn || fogScene || vignetteScene || jfgRayReflect) { // JFG PORT: reflections copy the picture there
+                if (bloomOn || fogScene || vignetteScene || jfgRayReflect || hifiScene) { // JFG PORT: reflections copy the picture there
                     effectsPosition = hudPosition;
                 }
             }
@@ -1033,9 +1052,9 @@ namespace RT64 {
             }
 
             interop::BloomCB cb = {};
-            cb.threshold = rt64_jfg_bloom_threshold.load(std::memory_order_relaxed);
-            cb.knee = 0.1f;
-            cb.intensity = rt64_jfg_bloom_intensity.load(std::memory_order_relaxed);
+            cb.threshold = hifiScene ? 1.0f : rt64_jfg_bloom_threshold.load(std::memory_order_relaxed);
+            cb.knee = hifiScene ? 0.5f : 0.1f;
+            cb.intensity = hifiScene ? rt64_jfg_hifi_bloom.load(std::memory_order_relaxed) : rt64_jfg_bloom_intensity.load(std::memory_order_relaxed);
             cb.sigma = rt64_jfg_bloom_radius.load(std::memory_order_relaxed);
             cb.scale = scale;
             RenderDescriptorSet *sceneSet = makeBloomDescriptorSet(worker, colorTarget->texture.get(), colorTarget->textureView.get());
@@ -1154,9 +1173,10 @@ namespace RT64 {
             memcpy(&fogParams.padding.x, &start, sizeof(float));
             memcpy(&fogParams.padding.y, &end, sizeof(float));
             memcpy(&fogParams.padding.z, &density, sizeof(float));
-            fogParams.screenScale.x = float((color >> 16) & 0xFF) / 255.0f;
-            fogParams.screenScale.y = float((color >> 8) & 0xFF) / 255.0f;
-            fogParams.screenOffset.x = float(color & 0xFF) / 255.0f;
+            auto fogChannel = [&](uint32_t v) { return hifiScene ? hifiToLinear(float(v) / 255.0f) : (float(v) / 255.0f); };
+            fogParams.screenScale.x = fogChannel((color >> 16) & 0xFF);
+            fogParams.screenScale.y = fogChannel((color >> 8) & 0xFF);
+            fogParams.screenOffset.x = fogChannel(color & 0xFF);
             submitFullScreen(fogPipeline, fogParams);
         };
         auto submitVignette = [&]() {
@@ -1168,6 +1188,105 @@ namespace RT64 {
             memcpy(&vignetteParams.padding.y, &size, sizeof(float));
             memcpy(&vignetteParams.padding.z, &aspect, sizeof(float));
             submitFullScreen(vignettePipeline, vignetteParams);
+        };
+        // JFG PORT: High Fidelity: the picture's light multiplied by the exposure the eye has adapted to.
+        auto submitHifiExposure = [&]() {
+            RenderTarget *colorTarget = fbStorage->colorTarget;
+            BloomBuffers *buffers = getBloomBuffers(worker, 1, 1);
+            if (buffers == nullptr) {
+                return;
+            }
+
+            interop::BloomCB cb = {};
+            const bool first = (hifiMeasured != buffers->texture[0].get());
+            hifiMeasured = buffers->texture[0].get();
+            cb.intensity = first ? 1.0f : 0.02f; // about two seconds to adapt at 60 pictures a second
+            cb.exposureBias = rt64_jfg_hifi_exposure.load(std::memory_order_relaxed);
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
+                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::SHADER_READ),
+                RenderTextureBarrier(buffers->texture[0].get(), RenderTextureLayout::COLOR_WRITE)
+            });
+            worker->commandList->setFramebuffer(buffers->framebuffer[0].get());
+            worker->commandList->setPipeline(hifiMeasurePipeline);
+            worker->commandList->setGraphicsPipelineLayout(bloomPipelineLayout);
+            worker->commandList->setGraphicsDescriptorSet(makeBloomDescriptorSet(worker, colorTarget->texture.get(), colorTarget->textureView.get()), 0);
+            worker->commandList->setViewports(RenderViewport(0.0f, 0.0f, 1.0f, 1.0f));
+            worker->commandList->setScissors(RenderRect(0, 0, 1, 1));
+            worker->commandList->setGraphicsPushConstants(0, &cb);
+            worker->commandList->drawInstanced(3, 1, 0, 0);
+
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
+                RenderTextureBarrier(buffers->texture[0].get(), RenderTextureLayout::SHADER_READ),
+                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COLOR_WRITE)
+            });
+            worker->commandList->setFramebuffer(fbStorage->colorWriteDepthRead.get());
+            worker->commandList->setPipeline(hifiExposePipeline);
+            worker->commandList->setGraphicsPipelineLayout(bloomPipelineLayout);
+            worker->commandList->setGraphicsDescriptorSet(makeBloomDescriptorSet(worker, buffers->texture[0].get(), buffers->textureView[0].get()), 0);
+            worker->commandList->setViewports(RenderViewport(0.0f, 0.0f, float(colorTarget->width), float(colorTarget->height)));
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(colorTarget->width), int32_t(colorTarget->height)));
+            worker->commandList->setGraphicsPushConstants(0, &cb);
+            worker->commandList->drawInstanced(3, 1, 0, 0);
+            switchToGraphicsPipeline();
+        };
+        // JFG PORT: High Fidelity: light -> display colours, read from a resolved copy of the picture.
+        auto submitHifiTonemap = [&]() {
+            RenderTarget *colorTarget = fbStorage->colorTarget;
+            const uint32_t width = colorTarget->width;
+            const uint32_t height = colorTarget->height;
+            if ((hifiPicture == nullptr) || (hifiPictureWidth != width) || (hifiPictureHeight != height)) {
+                if (hifiPicture != nullptr) {
+                    bloomSnapshotRetired.emplace_back(std::move(hifiPicture));
+                }
+
+                RenderClearValue clear = RenderClearValue::Color(RenderColor(), colorTarget->format);
+                hifiPicture = worker->device->createTexture(RenderTextureDesc::ColorTarget(width, height, colorTarget->format, RenderMultisampling(), &clear));
+                if (hifiPicture == nullptr) {
+                    return;
+                }
+
+                hifiPicture->setName("JFG High Fidelity Picture");
+                hifiPictureWidth = width;
+                hifiPictureHeight = height;
+            }
+
+            if (colorTarget->multisampling.sampleCount > 1) {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::RESOLVE_SOURCE),
+                    RenderTextureBarrier(hifiPicture.get(), RenderTextureLayout::RESOLVE_DEST)
+                });
+                worker->commandList->resolveTexture(hifiPicture.get(), colorTarget->texture.get());
+            }
+            else {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COPY_SOURCE),
+                    RenderTextureBarrier(hifiPicture.get(), RenderTextureLayout::COPY_DEST)
+                });
+                worker->commandList->copyTexture(hifiPicture.get(), colorTarget->texture.get());
+            }
+
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
+                RenderTextureBarrier(hifiPicture.get(), RenderTextureLayout::SHADER_READ),
+                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COLOR_WRITE)
+            });
+            interop::BloomCB cb = {};
+            cb.saturation = rt64_jfg_hifi_saturation.load(std::memory_order_relaxed);
+            cb.gamma = rt64_jfg_hifi_gamma.load(std::memory_order_relaxed);
+            cb.liftR = rt64_jfg_hifi_lift[0].load(std::memory_order_relaxed);
+            cb.liftG = rt64_jfg_hifi_lift[1].load(std::memory_order_relaxed);
+            cb.liftB = rt64_jfg_hifi_lift[2].load(std::memory_order_relaxed);
+            cb.gainR = rt64_jfg_hifi_gain[0].load(std::memory_order_relaxed);
+            cb.gainG = rt64_jfg_hifi_gain[1].load(std::memory_order_relaxed);
+            cb.gainB = rt64_jfg_hifi_gain[2].load(std::memory_order_relaxed);
+            worker->commandList->setFramebuffer(fbStorage->colorWriteDepthRead.get());
+            worker->commandList->setPipeline(hifiTonemapPipeline);
+            worker->commandList->setGraphicsPipelineLayout(bloomPipelineLayout);
+            worker->commandList->setGraphicsDescriptorSet(makeBloomDescriptorSet(worker, hifiPicture.get(), nullptr), 0);
+            worker->commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height)));
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(width), int32_t(height)));
+            worker->commandList->setGraphicsPushConstants(0, &cb);
+            worker->commandList->drawInstanced(3, 1, 0, 0);
+            switchToGraphicsPipeline();
         };
         // Right before the HUD: save the clean picture, then fog (so bloom glows over the fogged scene), bloom, vignette.
         auto submitEffects = [&]() {
@@ -1181,8 +1300,16 @@ namespace RT64 {
                 rt64_jfg_fog_drawn.fetch_add(1, std::memory_order_relaxed);
             }
 
+            if (hifiScene) {
+                submitHifiExposure();
+            }
+
             if (bloomPosition != UINT32_MAX) {
                 submitBloom();
+            }
+
+            if (hifiScene) {
+                submitHifiTonemap();
             }
 
             if (vignetteScene) {
@@ -1263,6 +1390,7 @@ namespace RT64 {
             jfgSidesClearedFrame = jfgFrame;
         }
 
+        bool hifiLinear = hifiScene; // JFG PORT: up to the tone map; the HUD after it draws as it always did
         for (uint32_t i : drawOrder) {
             if (i == SsaoMarker) {
                 submitSsao();
@@ -1271,6 +1399,7 @@ namespace RT64 {
             else if (i == EffectsMarker) {
                 switchToDepthRead();
                 submitEffects();
+                hifiLinear = false;
                 continue;
             }
 
@@ -1350,7 +1479,7 @@ namespace RT64 {
                 rasterParams.screenOffset = triangles.screenOffset;
                 rasterParams.padding.x = ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) ? RASTER_JFG_INDEXED : 0) |
                     (jfgDebugWorld ? RASTER_JFG_DEBUG_WORLD : 0) | (triangles.jfgLevel ? RASTER_JFG_LEVEL : 0) | (triangles.jfgUnlit ? RASTER_JFG_UNLIT : 0) |
-                    (jfgDebugNormal ? RASTER_JFG_DEBUG_NORMAL : 0) |
+                    (jfgDebugNormal ? RASTER_JFG_DEBUG_NORMAL : 0) | (hifiLinear ? RASTER_JFG_LINEAR : 0) |
                     (jfgDebugShadow ? RASTER_JFG_DEBUG_SHADOW : 0) | (jfgShadows << 16) | (jfgAmbient << 24); // JFG PORT: see RasterVS, RasterPS
                 rasterParams.padding.y = jfgPixelLights ? (jfgLightCount | (jfgRemoverCount << 16)) : 0; // JFG PORT: lights, then switched-off ones
                 memcpy(&rasterParams.padding.z, &jfgFacing, sizeof(float));
@@ -1383,7 +1512,14 @@ namespace RT64 {
                 const RenderRect *clearRects = rectCoversWholeTarget ? nullptr : &clearRect.rect;
                 uint32_t clearRectCount = rectCoversWholeTarget ? 0 : 1;
                 if (fbStorage->colorTarget != nullptr) {
-                    worker->commandList->clearColor(0, clearRect.color, clearRects, clearRectCount);
+                    RenderColor fillColor = clearRect.color;
+                    if (hifiLinear) { // JFG PORT
+                        fillColor.r = hifiToLinear(fillColor.r);
+                        fillColor.g = hifiToLinear(fillColor.g);
+                        fillColor.b = hifiToLinear(fillColor.b);
+                    }
+
+                    worker->commandList->clearColor(0, fillColor, clearRects, clearRectCount);
                 }
                 else {
                     worker->commandList->clearDepth(true, clearRect.depth, clearRects, clearRectCount);
@@ -2194,6 +2330,9 @@ namespace RT64 {
         bloomExtractPipeline = rasterShaderUber->bloomExtractPipeline.get();
         bloomBlurPipeline = rasterShaderUber->bloomBlurPipeline.get();
         bloomCompositePipeline = rasterShaderUber->bloomCompositePipeline.get();
+        hifiMeasurePipeline = rasterShaderUber->hifiMeasurePipeline.get();
+        hifiExposePipeline = rasterShaderUber->hifiExposePipeline.get();
+        hifiTonemapPipeline = rasterShaderUber->hifiTonemapPipeline.get();
         ssaoBlurPipeline = rasterShaderUber->ssaoBlurPipeline.get();
 
         // Make a new render target draw call.
