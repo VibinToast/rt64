@@ -297,8 +297,9 @@ float4 jfgSampleMaterial(OtherMode otherMode, RenderFlags flags, float2 uv, floa
     return sampleTexture(otherMode, flags, uv, ddxUV, ddyUV, rdpTile, tile, false);
 }
 
-// JFG PORT: High Fidelity: a material map at u, v and a mipmap: a plain wrapped bilinear read (maps have mipmaps of their
-// own, and parallax asks many times per pixel, too often to inline the N64's full sampling).
+// JFG PORT: High Fidelity: a material map at u, v and a mipmap: a plain bilinear read that wraps, or stops at the tile's
+// edge on an axis that clamps (maps have mipmaps of their own, and parallax asks many times per pixel, too often to inline
+// the N64's full sampling).
 float4 jfgMapAt(float2 uv, RDPTile rdpTile, GPUTile base, uint index, int lod) {
     Texture2D map = gTextures[NonUniformResourceIndex(index)];
     uint width, height;
@@ -307,8 +308,19 @@ float4 jfgMapAt(float2 uv, RDPTile rdpTile, GPUTile base, uint index, int lod) {
     const float2 scale = base.tcScale * float2(top) / max(base.textureDimensions.xy, float2(1.0f, 1.0f));
     const int2 size = max(top >> lod, int2(1, 1));
     const float2 c = (uv * float2(rdpTile.shifts, rdpTile.shiftt) * scale - (float2(rdpTile.uls, rdpTile.ult) * scale) / 4.0f) * float2(size) / float2(top) - 0.5f;
-    const int2 i = int2(floor(c));
-    const float2 f = c - float2(i);
+    const float2 toLevel = scale * float2(size) / float2(top) / 4.0f;
+    const float2 last = float2(rdpTile.lrs - rdpTile.uls, rdpTile.lrt - rdpTile.ult) * toLevel;
+    float2 d = c;
+    if (rdpTile.cms & G_TX_CLAMP) {
+        d.x = clamp(d.x, 0.0f, max(min(last.x, float(size.x - 1)), 0.0f));
+    }
+
+    if (rdpTile.cmt & G_TX_CLAMP) {
+        d.y = clamp(d.y, 0.0f, max(min(last.y, float(size.y - 1)), 0.0f));
+    }
+
+    const int2 i = int2(floor(d));
+    const float2 f = d - float2(i);
     const int2 a = ((i % size) + size) % size;
     const int2 b = (a + int2(1, 1)) % size;
     return lerp(lerp(map.Load(int3(a.x, a.y, lod)), map.Load(int3(b.x, a.y, lod)), f.x),
@@ -643,13 +655,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             }
 
             if ((normalSlot != 0) && (jfgFrame[0].maps.x > 0.0f)) {
-                jfgNormalMap = ((gConstants.padding.x & RASTER_JFG_LINEAR) && jfgMapWraps) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1)
+                jfgNormalMap = (gConstants.padding.x & RASTER_JFG_LINEAR) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1)
                     : jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1);
                 jfgHasNormalMap = true;
             }
 
             if ((specularSlot != 0) && (jfgFrame[0].maps.y > 0.0f)) {
-                jfgSpecularMap = ((gConstants.padding.x & RASTER_JFG_LINEAR) && jfgMapWraps) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1)
+                jfgSpecularMap = (gConstants.padding.x & RASTER_JFG_LINEAR) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1)
                     : jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1);
                 jfgHasSpecularMap = true;
             }
