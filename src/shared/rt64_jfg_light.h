@@ -76,7 +76,7 @@ namespace interop {
         float4 hifi9;       // water: x = on (1, the scene's copy is there), y = ripples, z = their speed, w = clarity (world units)
         float4 hifi10;      // rgb = deep water's colour, w = how much the game's own water colour counts (0-1)
         float4 hifi11;      // x = refraction, y = reflections, z = foam, w = caustics
-        float4 hifi12;      // x = sun glints
+        float4 hifi12;      // x = sun glints, y = JFG_HIFI_WATER_DEBUG, z = the ray-traced scene is there (1)
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

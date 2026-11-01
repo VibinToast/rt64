@@ -958,6 +958,20 @@ namespace RT64 {
                 drawOrder.insert(drawOrder.begin() + effectsPosition, EffectsMarker);
             }
         }
+        // JFG PORT: High Fidelity's water covers what is behind it with its copy of the scene, which has only solid things in it. So
+        // right after that copy: the see-through draws drawn before the water (a fish's fins, shots) would be painted over.
+        if (hifiScene && hifiWaterWanted) {
+            auto markerAt = std::find(drawOrder.begin(), drawOrder.end(), SsaoMarker);
+            if (markerAt != drawOrder.end()) {
+                auto rangeEnd = std::find(markerAt, drawOrder.end(), EffectsMarker);
+                std::stable_partition(markerAt + 1, rangeEnd, [&](uint32_t index) {
+                    const InstanceDrawCall &drawCall = instanceDrawCallVector[index];
+                    return (drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && drawCall.triangles.jfgLevel &&
+                        (drawCall.triangles.shaderDesc.otherMode.zMode() == ZMODE_XLU) && !drawCall.triangles.shaderDesc.otherMode.zUpd();
+                });
+            }
+        }
+
         // JFG PORT: ray-traced reflections (RasterPS, t76) take their colour from the 3D picture as it is here, before fog,
         // glow, vignette and the HUD, the frame after: copied (resolved when multisampled) into a texture of its own.
         auto copyReflectPicture = [&]() {
@@ -3459,7 +3473,8 @@ namespace RT64 {
         frame.hifi9 = { 0.0f, hifiWaterParam(1), hifiWaterParam(2), hifiWaterParam(3) }; // x in endFramebuffers
         frame.hifi10 = { hifiWaterParam(4), hifiWaterParam(5), hifiWaterParam(6), hifiWaterParam(7) };
         frame.hifi11 = { hifiWaterParam(8), hifiWaterParam(9), hifiWaterParam(10), hifiWaterParam(11) };
-        frame.hifi12 = { hifiWaterParam(12), 0.0f, 0.0f, 0.0f };
+        static const char *const hifiWaterDebugEnv = getenv("JFG_HIFI_WATER_DEBUG"); // 1: what's under the water, 2: its depth, 3: the water's body, 4: what it mirrors, 5: how much it mirrors
+        frame.hifi12 = { hifiWaterParam(12), (hifiWaterDebugEnv != nullptr) ? float(atof(hifiWaterDebugEnv)) : 0.0f, jfgRayFrame ? 1.0f : 0.0f, 0.0f };
         if (hifiSkyOn) {
             // The sky light takes its colour from this sky: blue by day, grey under cloud, dim as the sun goes down.
             const float day = std::clamp((float(sunDir.y) + 0.1f) / 0.4f, 0.05f, 1.0f);

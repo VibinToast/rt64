@@ -595,13 +595,19 @@ float3 jfgWaterProject(float3 p, float aspect, JfgFrame f) {
     return float3(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f, z);
 }
 
-float3 jfgHifiWater(float3 p, float2 pixel, float3 tint) {
+float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
     jfgWaterPicture.GetDimensions(width, height);
     const float2 size = float2(width, height);
     const float aspect = size.x / size.y;
     const float2 uv = pixel / size;
+    // The spot on the flat surface this pixel's ray meets: at a triangle's edge the interpolated position runs off and drew lines.
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    const float3 viewRay = float3(ndc.x * aspect * f.reflect.z, ndc.y * f.reflect.z, -1.0f);
+    const float3 worldRay = f.viewToWorld[0].xyz * viewRay.x + f.viewToWorld[1].xyz * viewRay.y + f.viewToWorld[2].xyz * viewRay.z;
+    const float3 eye = f.viewToWorld[3].xyz;
+    const float3 p = (abs(worldRay.y) > 0.001f) ? (eye + worldRay * ((surface.y - eye.y) / worldRay.y)) : surface;
     const float3 toCamera = f.camera.xyz - p;
     const float dist = length(toCamera);
     const float3 V = toCamera / max(dist, 0.001f);
@@ -635,9 +641,23 @@ float3 jfgHifiWater(float3 p, float2 pixel, float3 tint) {
         }
     }
 
-    const float along = max(under.a - zWater, 0.0f) * dist / zWater; // how far the view goes through the water
+    // Some river beds write no depth, so they read as nothing there: those count as this deep.
+    const float BedDepth = 45.0f;
+    const bool bedHasDepth = under.a < zWater + 1500.0f;
+    const float along = bedHasDepth ? (max(under.a - zWater, 0.0f) * dist / zWater) : (BedDepth / max(V.y, 0.15f)); // how far the view goes through the water
     const float3 ground = p - V * along;
     const float depth = max(p.y - ground.y, 0.0f);
+    if ((f.hifi12.y > 5.5f) && (f.hifi12.y < 6.5f)) {
+        const float gap = under.a - zWater;
+        return float3(saturate(gap / 50.0f), saturate(gap / 500.0f), saturate(gap / 5000.0f)) * 0.3f;
+    }
+    if ((f.hifi12.y > 1.5f) && (f.hifi12.y < 2.5f)) {
+        return saturate(depth / 200.0f).xxx;
+    }
+    else if ((f.hifi12.y > 0.5f) && (f.hifi12.y < 1.5f)) {
+        return under.rgb;
+    }
+
     float3 below = under.rgb;
 
     // Caustics: thin lines of light moving over what's under the water, gone with depth and where no sun gets in.
@@ -647,11 +667,11 @@ float3 jfgHifiWater(float3 p, float2 pixel, float3 tint) {
         const float r1 = 1.0f - abs(jfgWaterNoise(c / 26.0f + float2(t * 0.11f, t * 0.07f)) * 2.0f - 1.0f);
         const float r2 = 1.0f - abs(jfgWaterNoise(c / 19.0f - float2(t * 0.09f, -t * 0.12f)) * 2.0f - 1.0f);
         const float lines = pow(min(r1, r2), 7.0f);
-        below *= 1.0f + lines * 2.5f * f.hifi11.w * dot(sunLight, float3(0.2126f, 0.7152f, 0.0722f)) * saturate(depth / 4.0f) * exp(-depth / f.hifi9.w);
+        below *= 1.0f + lines * 1.1f * f.hifi11.w * dot(sunLight, float3(0.2126f, 0.7152f, 0.0722f)) * saturate(depth / 4.0f) * exp(-depth / f.hifi9.w);
     }
 
     // Colour by depth: Beer-Lambert, what the deep colour lacks is taken most; the water's own colour takes over as the view goes in.
-    const float3 absorb = (1.2f - f.hifi10.rgb) * 1.4f / max(f.hifi9.w, 1.0f);
+    const float3 absorb = (1.2f - f.hifi10.rgb) * 0.45f / max(f.hifi9.w, 1.0f);
     // Held to a few times the straight-down depth, so looking across the river doesn't turn it solid.
     const float3 through = exp(-absorb * min(along, depth * 3.0f));
     // Darker where the swell's troughs are, so the ripples show even over deep water where there's nothing to bend.
@@ -659,24 +679,50 @@ float3 jfgHifiWater(float3 p, float2 pixel, float3 tint) {
     const float3 deep = lerp(f.hifi10.rgb * (skyLight + sunLight * saturate(f.sunDir.y) * 0.35f) * 0.8f * swell, tint * 0.35f, f.hifi10.w);
     float3 body = below * through + deep * (1.0f - through);
 
-    // Reflections: the sky, brighter towards the horizon. Marching through the scene's picture was tried: on this low-poly
-    // geometry and a rippled surface it smeared the fish and streaked the river.
-    float3 R = reflect(-V, n);
+    // Reflections: the sky's colour, and with ray tracing what really stands around the water: one ray along the flat surface's
+    // mirror direction, its colour read from the scene's picture where the camera sees that spot; the ripples only shift where
+    // it's read. (Marching through the picture instead smeared the fish and streaked the river, three times over.)
+    float3 R = reflect(-V, float3(0.0f, 1.0f, 0.0f));
     R.y = max(R.y, 0.02f);
     R = normalize(R);
     float3 mirrored = skyLight * lerp(1.0f, 0.45f, saturate(R.y * 3.0f));
-
 #ifdef JFG_RAY_QUERY
-    // The ray-traced reflections where they are on: what really stands around the water.
-    if ((f.reflect.y > 0.0f) && (f.characters.z > 0.5f) && (jfgRayDistance(p + n * 1.5f, R, 6000.0f) >= 0.0f)) {
-        const float4 traced = jfgReflection(p, n, f);
-        mirrored = lerp(mirrored, traced.rgb, traced.a);
+    if (f.hifi12.z > 0.5f) {
+        const float3 origin = p + float3(0.0f, 1.5f, 0.0f);
+        // Further than this is the level's stray polygons high above it, not its surroundings.
+        const float hitDistance = jfgRayDistance(origin, R, 1800.0f);
+        const float2 rippleShift = n.xz * 0.35f;
+        const float3 look = jfgWaterProject((hitDistance >= 0.0f) ? (origin + R * hitDistance) : (p + R * 20000.0f), aspect, f);
+        const bool ahead = look.z > 0.0f;
+        const float2 lookUV = look.xy + rippleShift * ((hitDistance >= 0.0f) ? (28.0f / max(look.z, 30.0f)) : 0.2f);
+        const bool inPicture = ahead && all(lookUV > 0.0f) && all(lookUV < 1.0f);
+        if (hitDistance >= 0.0f) {
+            // In view: its own colour there. Hidden or above the picture's edge: the nearest the picture has of the surroundings.
+            const float2 spot = ahead ? clamp(lookUV, float2(0.02f, 0.02f), float2(0.98f, 0.98f)) : float2(saturate(uv.x), 0.02f);
+            const float4 seen = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, spot, 0);
+            const bool known = inPicture && (abs(seen.a - look.z) < 25.0f + look.z * 0.05f);
+            // Off the picture it's a guess from its edge: half of it, faded in from the sides so it never shows as a sheet with a hard edge.
+            const float sides = saturate(min(spot.x, 1.0f - spot.x) * 6.0f);
+            mirrored = known ? seen.rgb : (inPicture ? (mirrored * 0.5f) : lerp(mirrored, seen.rgb * 0.8f, 0.5f * sides));
+        }
+        else if (inPicture) {
+            const float4 seen = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, lookUV, 0);
+            if (seen.a > 12000.0f) {
+                mirrored = seen.rgb;
+            }
+        }
     }
 #endif
+    // What's mirrored stays within what paper-white can show, or the sun in the sky picture washes out all that's under the water.
+    mirrored = min(mirrored, 1.2f);
 
     // Held below a full mirror, and steeper ripples than the normal's own, so the sky's reflection breaks up instead of lying as one sheet.
     const float cosView = saturate(dot(normalize(n * float3(2.0f, 1.0f, 2.0f)), V));
-    const float fresnel = min(saturate((0.02f + 0.98f * pow(1.0f - cosView, 5.0f)) * f.hifi11.y), 0.45f);
+    const float fresnel = min(saturate((0.05f + 0.95f * pow(1.0f - cosView, 3.5f)) * f.hifi11.y), 0.7f);
+    if ((f.hifi12.y > 2.5f) && (f.hifi12.y < 5.5f)) {
+        return (f.hifi12.y < 3.5f) ? body : ((f.hifi12.y < 4.5f) ? mirrored : fresnel.xxx);
+    }
+
     float3 result = lerp(body, mirrored, fresnel);
 
     // Foam along the shore, broken up, drifting a little.
@@ -684,7 +730,7 @@ float3 jfgHifiWater(float3 p, float2 pixel, float3 tint) {
         const float t = f.hifi4.x * f.hifi9.z * 0.25f;
         const float broken = jfgWaterNoise(p.xz / 11.0f + t) * 0.5f + jfgWaterNoise(p.xz / 4.3f - t) * 0.3f + jfgWaterNoise(p.xz / 1.7f + t * 2.0f) * 0.2f;
         const float edge = 1.0f - saturate(depth / (0.6f * f.hifi11.z));
-        const float foam = smoothstep(0.8f - edge * 0.45f, 1.1f - edge * 0.45f, broken) * edge;
+        const float foam = smoothstep(0.8f - edge * 0.45f, 1.1f - edge * 0.45f, broken) * edge * step(zWater, under.a); // not where the bank stands at the surface
         result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.6f, foam * 0.35f);
     }
 
