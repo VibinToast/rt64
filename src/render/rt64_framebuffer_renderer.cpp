@@ -2639,7 +2639,7 @@ namespace RT64 {
 
         // JFG PORT: High Fidelity's grass: on the textures listed for it, facing up, near the camera. A grid in the world and a
         // hash of each cell, so a blade stays put as the camera moves. Green ground (by its vertex colours) grows it thick, bare
-        // soil in rare dry clumps; near what walks or stands there (each object's position) it stays short.
+        // soil in rare dry clumps; what walks or stands there (each object's position) bends it over.
         // The camera comes from this frame's own points: setJfgLights runs after this, and the renderers take turns.
         if (jfgPairHasLevel && !p.curWorkload->jfgPoints.empty() && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_grass[0].load(std::memory_order_relaxed) > 0.5f)) {
             std::lock_guard<std::mutex> grassLock(rt64_jfg_grass_mutex);
@@ -2650,17 +2650,17 @@ namespace RT64 {
             const float brightness = rt64_jfg_hifi_grass[5].load(std::memory_order_relaxed);
             const float flowers = rt64_jfg_hifi_grass[6].load(std::memory_order_relaxed);
             const float camX = float(p.curWorkload->jfgPoints[0].position.x), camZ = float(p.curWorkload->jfgPoints[0].position.z);
-            thread_local std::vector<hlslpp::float3> keepShort;
-            keepShort.clear();
-            for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (keepShort.size() < 96); pr++) {
+            thread_local std::vector<hlslpp::float3> grassPushers;
+            grassPushers.clear();
+            for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (grassPushers.size() < 96); pr++) {
                 const Projection &proj = fbPair.projections[pr];
-                for (uint32_t d = 0; (d < proj.gameCallCount) && (keepShort.size() < 96); d++) {
+                for (uint32_t d = 0; (d < proj.gameCallCount) && (grassPushers.size() < 96); d++) {
                     const GameCall &call = proj.gameCalls[d];
                     if (!call.callDesc.jfgLevel && call.shaderDesc.otherMode.zUpd() && (proj.type == Projection::Type::Perspective)) {
                         const int64_t world = jfgCallWorld(call);
                         if ((world >= 0) && (size_t(world) < drawData.worldTransforms.size())) {
                             const hlslpp::float4x4 m = drawData.worldTransforms[size_t(world)];
-                            keepShort.emplace_back(float(m[3][0]), float(m[3][1]), float(m[3][2]));
+                            grassPushers.emplace_back(float(m[3][0]), float(m[3][1]), float(m[3][2]));
                         }
                     }
                 }
@@ -2741,13 +2741,26 @@ namespace RT64 {
                                 const float py = ay + (e1y * u + e2y * v);
                                 // Shorter towards the edge of the reach, down to nothing, so the grass melts into the ground's colour.
                                 float height = (green > 0.3f ? (11.0f + 15.0f * clump) : (5.0f + 6.0f * clump)) * (0.7f + 0.6f * hashCell(cx, cz, 6)) * heightScale * std::clamp((reach - dist) / (reach * 0.3f), 0.0f, 1.0f);
-                                for (const hlslpp::float3 &o : keepShort) {
+                                // Pushed away from the nearest of what stands there (HifiGrass.hlsl bends it over).
+                                const float PushReach = 42.0f;
+                                float pushX = 0.0f, pushZ = 0.0f, pushMost = 0.0f;
+                                for (const hlslpp::float3 &o : grassPushers) {
                                     const float ox = px - float(o.x), oz = pz - float(o.z);
-                                    const float od = std::sqrt(ox * ox + oz * oz);
-                                    height *= 0.35f + 0.65f * std::clamp((od - 25.0f) / 40.0f, 0.0f, 1.0f);
+                                    const float od2 = ox * ox + oz * oz;
+                                    if ((od2 >= PushReach * PushReach) || (std::fabs(py - float(o.y)) > 70.0f)) {
+                                        continue;
+                                    }
+
+                                    const float od = std::max(std::sqrt(od2), 0.01f);
+                                    const float push = 1.0f - od / PushReach;
+                                    if (push > pushMost) {
+                                        pushMost = push;
+                                        pushX = ox / od * push;
+                                        pushZ = oz / od * push;
+                                    }
                                 }
 
-                                if (hifiGrassData.size() >= 800000) {
+                                if (hifiGrassData.size() >= 1200000) {
                                     break;
                                 }
 
@@ -2768,6 +2781,7 @@ namespace RT64 {
 
                                 hifiGrassData.emplace_back(px, py, pz, height);
                                 hifiGrassData.emplace_back(cr, cg, cb, hashCell(cx, cz, 10));
+                                hifiGrassData.emplace_back(pushX, 0.0f, pushZ, 0.0f);
                                 (void)b;
                             }
                         }
@@ -3457,7 +3471,7 @@ namespace RT64 {
             jfgShadowCutTiles.push_back(0);
         }
 
-        hifiGrassCount = uint32_t(hifiGrassData.size() / 2);
+        hifiGrassCount = uint32_t(hifiGrassData.size() / 3);
         if (hifiGrassData.empty()) {
             hifiGrassData.emplace_back(0.0f, 0.0f, 0.0f, 0.0f); // the upload needs one
         }

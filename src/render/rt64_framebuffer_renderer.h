@@ -97,7 +97,7 @@ namespace RT64 {
         std::vector<interop::JfgFrame> jfgFrameData; // one: camera, directional light, materials, shadow fade
         std::vector<interop::JfgObjectLight> jfgObjects; // by slot; never empty
         BufferPair jfgObjectsBuffer;
-        BufferPair hifiGrassBuffer; // High Fidelity's blades, two float4 each (HifiGrass.hlsl)
+        BufferPair hifiGrassBuffer; // High Fidelity's blades, three float4 each (HifiGrass.hlsl)
         std::vector<hlslpp::float4> hifiGrassData;
         uint32_t hifiGrassCount = 0;
         BufferPair jfgFrameBuffer;

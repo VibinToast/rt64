@@ -1,7 +1,7 @@
 //
 // RT64 - JFG PORT: High Fidelity's grass and flowers (FramebufferRenderer::addFramebuffer scatters them on a world grid,
 // submitRasterScene draws them right before the effects). No vertex buffers: the vertex number says which blade and
-// which corner, and the blade comes from jfgGrass (two float4: root and height; colour and seed).
+// which corner, and the blade comes from jfgGrass (three float4: root and height; colour and seed; push away from what stands there).
 //
 // Parameters (RasterParams): padding.x = aspect, padding.z = tan(half the vertical field of view) as floats,
 // screenScale.xy = near, far.
@@ -33,8 +33,9 @@ static const float2 Corners[BLADE_VERTICES] = {
 void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out float3 oColor : COLOR0, out float3 oWorld : TEXCOORD0,
     out float3 oRoot : TEXCOORD1, out float3 oNormal : TEXCOORD2, out float oAlong : TEXCOORD3) {
     const JfgFrame f = jfgFrame[0];
-    const float4 a = jfgGrass[(id / BLADE_VERTICES) * 2];
-    const float4 b = jfgGrass[(id / BLADE_VERTICES) * 2 + 1];
+    const float4 a = jfgGrass[(id / BLADE_VERTICES) * 3];
+    const float4 b = jfgGrass[(id / BLADE_VERTICES) * 3 + 1];
+    const float3 push = jfgGrass[(id / BLADE_VERTICES) * 3 + 2].xyz;
     const float2 corner = Corners[id % BLADE_VERTICES];
     const float seed = b.w;
     // Blades at the lens shrink away rather than fill the view.
@@ -49,7 +50,10 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     const float windAmount = saturate(f.hifi4.w / 120.0f) * (gust * gust * 0.8f + 0.1f) + flutter * saturate(f.hifi4.w / 60.0f);
     const float bend = corner.y * corner.y * height;
     const float3 lean = facing * (0.25f + 0.3f * frac(seed * 13.0f)) * bend + float3(wind.x, 0.0f, wind.y) * windAmount * bend;
-    const float3 world = a.xyz + float3(0.0f, corner.y * height, 0.0f) + lean + side * corner.x * clamp(height * 0.045f, 0.35f, 0.9f) * (1.0f + saturate(distance(a.xyz, f.camera.xyz) / 900.0f) * 2.0f);
+    // Bent over by what stands there, keeping about its length: the tip goes out and down, the root stays.
+    const float pushed = length(push);
+    const float3 bentOver = push * height * 1.3f * corner.y * (0.4f + 0.6f * corner.y);
+    const float3 world = a.xyz + float3(0.0f, corner.y * height * (1.0f - 0.7f * saturate(pushed * 1.6f)), 0.0f) + bentOver + lean + side * corner.x * clamp(height * 0.045f, 0.35f, 0.9f) * (1.0f + saturate(distance(a.xyz, f.camera.xyz) / 900.0f) * 2.0f);
     const float3 v = f.worldToView[0].xyz * world.x + f.worldToView[1].xyz * world.y + f.worldToView[2].xyz * world.z + f.worldToView[3].xyz;
     const float aspect = asfloat(gConstants.padding.x);
     const float tanHalf = asfloat(gConstants.padding.z);
