@@ -94,9 +94,11 @@ std::atomic<float> rt64_jfg_hifi_sun{ 2.0f };
 std::atomic<float> rt64_jfg_hifi_grass[7] = { 1.0f, 1.0f, 0.03f, 1.0f, 1300.0f, 1.0f, 0.02f }; // on, density, on bare soil, height, reach, tint brightness, flowers
 std::mutex rt64_jfg_grass_mutex;
 std::unordered_set<uint64_t> rt64_jfg_grass_textures; // the textures grass grows on (the port reads them from a file)
-void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes) {
+std::unordered_set<uint64_t> rt64_jfg_grass_thick; // ... those where it grows thick whatever the ground's colours
+void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std::vector<uint64_t> &alwaysThick) {
     std::lock_guard<std::mutex> lock(rt64_jfg_grass_mutex);
     rt64_jfg_grass_textures = std::unordered_set<uint64_t>(hashes.begin(), hashes.end());
+    rt64_jfg_grass_thick = std::unordered_set<uint64_t>(alwaysThick.begin(), alwaysThick.end());
 }
 
 std::atomic<float> rt64_jfg_hifi_sky_params[11] = { 1.0f, 0.07f, 7000.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f };
@@ -2685,6 +2687,7 @@ namespace RT64 {
                         continue;
                     }
 
+                    const bool alwaysThick = rt64_jfg_grass_thick.count(drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID) != 0;
                     const uint32_t first = call.meshDesc.faceIndicesStart;
                     for (uint32_t t = 0; t < call.callDesc.triangleCount; t++) {
                         if ((first + t * 3 + 2) >= drawData.faceIndices.size()) {
@@ -2730,7 +2733,7 @@ namespace RT64 {
                                 const float r = colorAt(i0, 0) * w + colorAt(i1, 0) * u + colorAt(i2, 0) * v;
                                 const float g = colorAt(i0, 1) * w + colorAt(i1, 1) * u + colorAt(i2, 1) * v;
                                 const float b = colorAt(i0, 2) * w + colorAt(i1, 2) * u + colorAt(i2, 2) * v;
-                                const float green = std::clamp((g / std::max(r, 0.02f) - 1.0f) / 0.5f, 0.0f, 1.0f);
+                                const float green = alwaysThick ? 1.0f : std::clamp((g / std::max(r, 0.02f) - 1.0f) / 0.5f, 0.0f, 1.0f);
                                 // Clumps: a smooth variation over a few metres, so thick and thin patches show.
                                 const float clump = (hashCell(cx >> 3, cz >> 3, 3) + hashCell((cx + 4) >> 4, (cz + 4) >> 4, 4)) * 0.5f;
                                 const float wanted = (green * density * (0.55f + clump * 0.7f) + (1.0f - green) * dry * density * (clump > 0.6f ? 6.0f : 0.15f)) * nearShare;
