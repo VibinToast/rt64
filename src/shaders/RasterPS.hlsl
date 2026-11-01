@@ -150,7 +150,8 @@ float4 jfgReflection(float3 p, float3 n, JfgFrame f) {
 // stops gap short of the target (a lamp's own model around its light).
 float jfgRayLit(float3 p, float3 n, float3 target, float gap) {
     const float3 side = (dot(n, target - p) < 0.0f) ? -n : n;
-    const float3 origin = p + side * 1.0f;
+    // High Fidelity's stronger light shows a surface catching its own bumps as black specks: further off it.
+    const float3 origin = p + side * ((jfgFrame[0].hifi.w > 0.5f) ? 4.0f : 1.0f);
     const float3 toTarget = target - origin;
     const float distanceToTarget = length(toTarget);
     if (distanceToTarget <= gap + 1.0f) {
@@ -210,7 +211,8 @@ float jfgRaySoft(float3 p, float3 n, float3 target, float gap, float radius) {
     const float3 helper = (abs(dir.y) < 0.99f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
     const float3 right = normalize(cross(helper, dir));
     const float3 up = cross(dir, right);
-    const float turn = jfgNoise(jfgPixel, jfgFrame[0].rays.z) * 6.2831853f;
+    // High Fidelity: the same pattern at every pixel until there's temporal anti-aliasing to smooth the noise (it read as grain).
+    const float turn = (jfgFrame[0].hifi.w > 0.5f) ? 0.0f : (jfgNoise(jfgPixel, jfgFrame[0].rays.z) * 6.2831853f);
     float lit = 0.0f;
     float count = 0.0f;
     for (uint i = 0; i < 16; i++) {
@@ -434,7 +436,7 @@ float3 jfgShine(float3 nb, float3 p, float3 toLight, float3 color, float shine, 
         const float dist = jfgPbrA2 / max(3.14159265f * d * d, 1e-5f);
         const float vis = 0.5f / max(nl * sqrt(nv * nv * (1.0f - jfgPbrA2) + jfgPbrA2) + nv * sqrt(nl * nl * (1.0f - jfgPbrA2) + jfgPbrA2), 1e-4f);
         const float3 fresnel = jfgPbrF0 + (1.0f - jfgPbrF0) * pow(1.0f - saturate(dot(toLight, ph)), 5.0f);
-        return pow(max(color, 0.0f), 2.2f) * shine * min(dist * vis, 32.0f) * fresnel * nl;
+        return pow(max(color, 0.0f), 2.2f) * shine * jfgFrame[0].hifi3.w * min(dist * vis, 32.0f) * fresnel * nl;
     }
 
     const float3 v = normalize(jfgFrame[0].camera.xyz - p);
@@ -632,11 +634,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             const float3 pomR1 = cross(pomDpdy, jfgFlatNormal);
             const float3 pomR2 = cross(jfgFlatNormal, pomDpdx);
             const float pomDet = dot(pomDpdx, pomR1);
-            if ((pomFade > 0.0f) && (abs(pomDet) > 1e-8f)) {
+            if ((pomFade > 0.0f) && (jfgFrame[0].hifi3.y > 0.0f) && (abs(pomDet) > 1e-8f)) {
                 const float3 gradU = (pomR1 * ddxVertexUV.x + pomR2 * ddyVertexUV.x) / pomDet;
                 const float3 gradV = (pomR1 * ddxVertexUV.y + pomR2 * ddyVertexUV.y) / pomDet;
                 const float3 pomView = normalize(pomToCamera);
-                const float pomDepth = 3.0f * pomFade; // world units at height 0
+                const float pomDepth = jfgFrame[0].hifi3.y * pomFade; // world units at height 0
                 const float pomCos = max(dot(pomView, jfgFlatNormal), 0.35f);
                 const float2 pomStep = float2(dot(pomView, gradU), dot(pomView, gradV)) * (-pomDepth / pomCos);
                 const uint pomIndex = JFG_MATERIAL_BASE + jfgPomSlot - 1;
@@ -738,7 +740,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     const float3 jfgDpdx = ddx(vertexWorldPos.xyz);
     const float3 jfgDpdy = ddy(vertexWorldPos.xyz);
     const float jfgCameraDistance = distance(jfgF.camera.xyz, vertexWorldPos.xyz);
-    const float jfgHeight = jfgF.material.x * saturate(1.5f - jfgCameraDistance / 1500.0f); // fades out with distance
+    // High Fidelity: much less of it (a 4K texture's brightness read as bumps looks over-sharpened in strong light), and none
+    // once a pixel covers more than about a texel, where it can only alias.
+    const float jfgTexelsPerPixel = sqrt(max(dot(ddxVertexUV, ddxVertexUV), dot(ddyVertexUV, ddyVertexUV)));
+    const float jfgDetailScale = (gConstants.padding.x & RASTER_JFG_LINEAR) ? (jfgF.hifi3.x * saturate(1.5f - jfgTexelsPerPixel * 2.0f)) : 1.0f;
+    const float jfgHeight = jfgF.material.x * jfgDetailScale * saturate(1.5f - jfgCameraDistance / 1500.0f); // fades out with distance
     // Shine: from the specular map when there is one (red = strength, green = sharpness 2 to 256), else from the
     // texture's brightness with the settings' strength and sharpness.
     const float jfgShineStrength = jfgHasSpecularMap ? (jfgSpecularMap.r * 2.0f * jfgF.maps.y) : (jfgF.material.y * lerp(0.25f, 1.0f, jfgTexLum));
@@ -751,7 +757,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // the surface direction changes fast across a pixel so highlights don't sparkle (Kaplanyan's specular anti-aliasing).
     jfgPbr = ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && jfgHasSpecularMap;
     const float jfgMetal = jfgPbr ? jfgSpecularMap.b : 0.0f;
-    const float jfgMapAO = jfgPbr ? jfgSpecularMap.a : 1.0f;
+    const float jfgMapAO = jfgPbr ? lerp(1.0f, jfgSpecularMap.a, jfgF.hifi3.z) : 1.0f;
     if (jfgPbr) {
         const float rough = max(1.0f - jfgSpecularMap.g, 0.05f);
         const float3 dndx = ddx(jfgNormal);

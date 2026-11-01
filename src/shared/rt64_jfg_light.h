@@ -65,6 +65,8 @@ namespace interop {
         float4 worldToView[4]; // the level camera's world to view space (rows, as viewToWorld), for finding a point in it
         float4 hifi;        // High Fidelity: x = the sun's strength in linear light, y = the sky light's, z = how much of the
                             // level's own colours stay as ambient, w = on (1)
+        float4 hifi3;       // x = how much of the surface detail stays (0-1), y = parallax depth (world units), z = how much the
+                            // material maps' occlusion counts (0-1), w = how much of the shine stays (0-2)
         float4 hifi2;       // x = the ray-traced scene's part for cut-out casters (-1 = none), y = its first index
     };
 

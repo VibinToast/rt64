@@ -90,6 +90,10 @@ std::atomic<int> rt64_jfg_debug_normal{ 0 };   // show the surface direction as 
 extern std::atomic<int> rt64_jfg_float_target; // rt64_render_target.cpp
 std::atomic<int> rt64_jfg_hifi{ 0 };
 std::atomic<float> rt64_jfg_hifi_sun{ 2.0f };
+std::atomic<float> rt64_jfg_hifi_detail{ 0.25f };
+std::atomic<float> rt64_jfg_hifi_parallax{ 1.5f };
+std::atomic<float> rt64_jfg_hifi_occlusion{ 0.5f };
+std::atomic<float> rt64_jfg_hifi_shine{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_sky{ 0.6f };
 std::atomic<float> rt64_jfg_hifi_ambient{ 0.6f };
 std::atomic<float> rt64_jfg_hifi_exposure{ 1.0f };
@@ -3052,6 +3056,8 @@ namespace RT64 {
             floorf(float(camera.z) / giSpacing) - float(JFG_PROBES_Z / 2), 0.0f };
         frame.sky = { params[32], params[33], params[34], params[30] };
         frame.reflect = { params[35], params[36], 0.0f, 0.0f }; // z and w in endFramebuffers
+        frame.hifi3 = { rt64_jfg_hifi_detail.load(std::memory_order_relaxed), rt64_jfg_hifi_parallax.load(std::memory_order_relaxed),
+            rt64_jfg_hifi_occlusion.load(std::memory_order_relaxed), rt64_jfg_hifi_shine.load(std::memory_order_relaxed) };
         frame.hifi = { rt64_jfg_hifi_sun.load(std::memory_order_relaxed), rt64_jfg_hifi_sky.load(std::memory_order_relaxed), rt64_jfg_hifi_ambient.load(std::memory_order_relaxed),
             ((rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0)) ? 1.0f : 0.0f };
         jfgFrameData.assign(1, frame);
