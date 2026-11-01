@@ -37,7 +37,8 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     const float4 b = jfgGrass[(id / BLADE_VERTICES) * 2 + 1];
     const float2 corner = Corners[id % BLADE_VERTICES];
     const float seed = b.w;
-    const float height = a.w;
+    // Blades at the lens shrink away rather than fill the view.
+    const float height = a.w * saturate((distance(a.xyz, f.camera.xyz) - 10.0f) / 30.0f);
     const float angle = seed * 6.2831853f * 7.0f;
     const float3 side = float3(cos(angle), 0.0f, sin(angle));
     const float3 facing = float3(-side.z, 0.0f, side.x);
@@ -54,9 +55,10 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     const float tanHalf = asfloat(gConstants.padding.z);
     const float n = gConstants.screenScale.x;
     const float fr = gConstants.screenScale.y;
-    const float zv = max(-v.z, 0.01f);
-    const float ndc = (fr + n - 2.0f * n * fr / zv) / (fr - n);
-    oPosition = float4(v.x / (aspect * tanHalf), v.y / tanHalf, (ndc * 0.5f + 0.5f) * zv, zv);
+    // A true clip position: a blade's corner behind the camera must be clipped, or it stretches over the whole screen.
+    const float zv = -v.z;
+    const float zClip = (((fr + n) * zv - 2.0f * n * fr) / (fr - n) + zv) * 0.5f;
+    oPosition = float4(v.x / (aspect * tanHalf), v.y / tanHalf, zClip, zv);
     oColor = b.rgb;
     oWorld = world;
     oRoot = a.xyz;

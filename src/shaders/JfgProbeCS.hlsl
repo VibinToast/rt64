@@ -92,8 +92,10 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
     const float z = 1.0f - 2.0f * i / float(JFG_PROBE_RAYS);
     const float r = sqrt(max(1.0f - z * z, 0.0f));
     const float phi = i * 2.39996323f;
-    const float3 axis = normalize(float3(jfgHash(gConstants.frame * 3 + 1) - 0.5f, jfgHash(gConstants.frame * 3 + 2) - 0.5f, jfgHash(gConstants.frame * 3 + 3) - 0.5f) + 1e-4f);
-    const float3 dir = normalize(jfgRotate(float3(r * cos(phi), z, r * sin(phi)), axis, jfgHash(gConstants.frame * 7 + 11) * 6.2831853f));
+    // Each probe its own turn: with one turn for all, their errors moved together and the light on everything near pulsed.
+    const uint seed = gConstants.frame * 131 + slot * 7919;
+    const float3 axis = normalize(float3(jfgHash(seed * 3 + 1) - 0.5f, jfgHash(seed * 3 + 2) - 0.5f, jfgHash(seed * 3 + 3) - 0.5f) + 1e-4f);
+    const float3 dir = normalize(jfgRotate(float3(r * cos(phi), z, r * sin(phi)), axis, jfgHash(seed * 7 + 11) * 6.2831853f));
 
     float3 radiance = float3(0.0f, 0.0f, 0.0f);
     float hitDistance = spacing * 24.0f;

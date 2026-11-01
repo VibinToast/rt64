@@ -376,18 +376,27 @@ float jfgSunVisibility(float3 p, float3 n, float darkness) {
         // of the ground (over 3000 units away at level 47).
         const float sunReach = (f.hifi.w > 0.5f) ? min(2.0f * f.extra.y, 2500.0f) : (2.0f * f.extra.y);
         if (f.hifi.w > 0.5f) {
-            // Four rays over the sun's disc in a fixed pattern, for an even soft edge without grain.
+            // Rays over the sun's disc in a fixed pattern, for an even soft edge without grain: sixteen on a golden-angle spiral,
+            // as few as four showed as separate copies of a shadow cast from high up. Four first; the rest only where they disagree.
             const float3 helper = (abs(f.sunDir.y) < 0.99f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
             const float3 right = normalize(cross(helper, f.sunDir.xyz));
             const float3 up = cross(f.sunDir.xyz, right);
             const float spread = tan(f.rays.y);
             float sunLit = 0.0f;
-            for (uint i = 0; i < 4; i++) {
-                const float angle = 0.7853982f + float(i) * 1.5707963f;
-                sunLit += jfgSunRayLit(p, n, normalize(f.sunDir.xyz + (right * cos(angle) + up * sin(angle)) * spread), sunReach, f);
+            float sunRays = 0.0f;
+            for (uint i = 0; i < 16; i++) {
+                if ((i == 4) && ((sunLit == 0.0f) || (sunLit == 4.0f))) {
+                    break;
+                }
+
+                const uint k = ((i & 3) << 2) | (i >> 2);
+                const float r = spread * sqrt((float(k) + 0.5f) / 16.0f);
+                const float angle = float(k) * 2.39996323f;
+                sunLit += jfgSunRayLit(p, n, normalize(f.sunDir.xyz + (right * cos(angle) + up * sin(angle)) * r), sunReach, f);
+                sunRays += 1.0f;
             }
 
-            return 1.0f - darkness * (1.0f - sunLit * 0.25f);
+            return 1.0f - darkness * (1.0f - sunLit / sunRays);
         }
 
         const float3 sunTarget = p + f.sunDir.xyz * sunReach;

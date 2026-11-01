@@ -3242,6 +3242,7 @@ namespace RT64 {
         // The camera ([0] of the frame's points), placed on in-between frames as the lights are.
         const float back = 1.0f - curFrameWeight;
         hlslpp::float3 camera = { 0.0f, 0.0f, 0.0f };
+        jfgFrameHasCamera = !points.empty();
         if (!points.empty()) {
             const interop::PointLight &c = points[0];
             camera = { float(c.position.x - c.direction.x * back), float(c.position.y - c.direction.y * back), float(c.position.z - c.direction.z * back) };
@@ -3340,7 +3341,8 @@ namespace RT64 {
         frame.occlusion = { params[24], params[25], params[26], params[27] };
         // Ray-traced indirect light: the probe grid around the camera (JfgProbes.hlsli), and the sky's light.
         const float giSpacing = std::max(params[29], 16.0f);
-        frame.gi = { params[28], giSpacing, 0.92f, (params[28] > 0.0f) ? 1.0f : 0.0f };
+        // High Fidelity keeps more of what the probes learnt: its sun is far brighter, so each frame's few rays differ more.
+        frame.gi = { params[28], giSpacing, (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) ? 0.98f : 0.92f, (params[28] > 0.0f) ? 1.0f : 0.0f };
         frame.giOrigin = { floorf(float(camera.x) / giSpacing) - float(JFG_PROBES_X / 2), floorf(float(camera.y) / giSpacing) - float(JFG_PROBES_Y / 2),
             floorf(float(camera.z) / giSpacing) - float(JFG_PROBES_Z / 2), 0.0f };
         frame.sky = { params[32], params[33], params[34], params[30] };
@@ -3962,7 +3964,8 @@ namespace RT64 {
     // shaders read them (t75). The probes stay from frame to frame; they are made once.
     void FramebufferRenderer::recordJfgProbes(RenderWorker *worker, const OutputBuffers *outputBuffers) {
         RenderDevice *device = worker->device;
-        const bool giOn = jfgRayFrame && (jfgTopAS != nullptr) && (shaderLibrary->jfgProbe.pipeline != nullptr) && !jfgFrameData.empty() &&
+        // Not without the camera: the grid would move to the world's origin, and what the probes had learnt would be lost.
+        const bool giOn = jfgFrameHasCamera && jfgRayFrame && (jfgTopAS != nullptr) && (shaderLibrary->jfgProbe.pipeline != nullptr) && !jfgFrameData.empty() &&
             (float(jfgFrameData[0].gi.w) > 0.5f);
         if (jfgProbeBuffer == nullptr) {
             if (!giOn) {

@@ -145,6 +145,7 @@ namespace RT64 {
         bool jfgShadowAtlasReadable = false;
         // JFG PORT: ray-traced shadows (recordJfgScene): on for this frame, and the acceleration structures' buffers.
         bool jfgRayFrame = false;
+        bool jfgFrameHasCamera = false; // JFG PORT: this frame sent the level's camera (setJfgLights)
         RenderPipeline *ssaoRayPipeline = nullptr; // ray-traced ambient occlusion (SsaoPS with JFG_RAY_QUERY)
         const DrawData *jfgViewDrawData = nullptr; // the level's camera this frame (endFramebuffers)
         uint32_t jfgViewTransforms = UINT32_MAX;
