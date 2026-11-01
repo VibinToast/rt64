@@ -91,7 +91,7 @@ std::atomic<int> rt64_jfg_debug_normal{ 0 };   // show the surface direction as 
 extern std::atomic<int> rt64_jfg_float_target; // rt64_render_target.cpp
 std::atomic<int> rt64_jfg_hifi{ 0 };
 std::atomic<float> rt64_jfg_hifi_sun{ 2.0f };
-std::atomic<float> rt64_jfg_hifi_grass[7] = { 1.0f, 1.0f, 0.03f, 1.0f, 1300.0f, 1.0f, 0.02f }; // on, density, on bare soil, height, reach, tint brightness, flowers
+std::atomic<float> rt64_jfg_hifi_grass[9] = { 1.0f, 1.0f, 0.03f, 1.0f, 1300.0f, 1.0f, 0.02f, 42.0f, 1.0f }; // on, density, on bare soil, height, reach, tint brightness, flowers, push radius, push strength
 std::mutex rt64_jfg_grass_mutex;
 std::unordered_set<uint64_t> rt64_jfg_grass_textures; // the textures grass grows on (the port reads them from a file)
 std::unordered_set<uint64_t> rt64_jfg_grass_thick; // ... those where it grows thick whatever the ground's colours
@@ -2651,6 +2651,8 @@ namespace RT64 {
             const float reach = rt64_jfg_hifi_grass[4].load(std::memory_order_relaxed);
             const float brightness = rt64_jfg_hifi_grass[5].load(std::memory_order_relaxed);
             const float flowers = rt64_jfg_hifi_grass[6].load(std::memory_order_relaxed);
+            const float pushReach = rt64_jfg_hifi_grass[7].load(std::memory_order_relaxed);
+            const float pushStrength = rt64_jfg_hifi_grass[8].load(std::memory_order_relaxed);
             const float camX = float(p.curWorkload->jfgPoints[0].position.x), camZ = float(p.curWorkload->jfgPoints[0].position.z);
             thread_local std::vector<hlslpp::float3> grassPushers;
             grassPushers.clear();
@@ -2745,21 +2747,20 @@ namespace RT64 {
                                 // Shorter towards the edge of the reach, down to nothing, so the grass melts into the ground's colour.
                                 float height = (green > 0.3f ? (11.0f + 15.0f * clump) : (5.0f + 6.0f * clump)) * (0.7f + 0.6f * hashCell(cx, cz, 6)) * heightScale * std::clamp((reach - dist) / (reach * 0.3f), 0.0f, 1.0f);
                                 // Pushed away from the nearest of what stands there (HifiGrass.hlsl bends it over).
-                                const float PushReach = 42.0f;
                                 float pushX = 0.0f, pushZ = 0.0f, pushMost = 0.0f;
                                 for (const hlslpp::float3 &o : grassPushers) {
                                     const float ox = px - float(o.x), oz = pz - float(o.z);
                                     const float od2 = ox * ox + oz * oz;
-                                    if ((od2 >= PushReach * PushReach) || (std::fabs(py - float(o.y)) > 70.0f)) {
+                                    if ((od2 >= pushReach * pushReach) || (std::fabs(py - float(o.y)) > 70.0f)) {
                                         continue;
                                     }
 
                                     const float od = std::max(std::sqrt(od2), 0.01f);
-                                    const float push = 1.0f - od / PushReach;
+                                    const float push = 1.0f - od / pushReach;
                                     if (push > pushMost) {
                                         pushMost = push;
-                                        pushX = ox / od * push;
-                                        pushZ = oz / od * push;
+                                        pushX = ox / od * push * pushStrength;
+                                        pushZ = oz / od * push * pushStrength;
                                     }
                                 }
 
