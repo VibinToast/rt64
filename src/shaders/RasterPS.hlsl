@@ -607,7 +607,9 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
     const float3 viewRay = float3(ndc.x * aspect * f.reflect.z, ndc.y * f.reflect.z, -1.0f);
     const float3 worldRay = f.viewToWorld[0].xyz * viewRay.x + f.viewToWorld[1].xyz * viewRay.y + f.viewToWorld[2].xyz * viewRay.z;
     const float3 eye = f.viewToWorld[3].xyz;
-    const float3 p = (abs(worldRay.y) > 0.001f) ? (eye + worldRay * ((surface.y - eye.y) / worldRay.y)) : surface;
+    const float3 onPlane = (abs(worldRay.y) > 0.001f) ? (eye + worldRay * ((surface.y - eye.y) / worldRay.y)) : surface;
+    // Only there: it's off by a few units with distance, which would make the pattern slide as the camera moves.
+    const float3 p = (distance(onPlane, surface) > 20.0f) ? onPlane : surface;
     const float3 toCamera = f.camera.xyz - p;
     const float dist = length(toCamera);
     const float3 V = toCamera / max(dist, 0.001f);
@@ -641,12 +643,28 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
         }
     }
 
+    // ... and a bed without depth has none to tell them by: a thin line far brighter or darker than both its sides is one too.
+    {
+        const float3 l0 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv + float2(3.0f / size.x, 0.0f), 0).rgb;
+        const float3 l1 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv - float2(3.0f / size.x, 0.0f), 0).rgb;
+        const float3 l2 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv + float2(0.0f, 3.0f / size.y), 0).rgb;
+        const float3 l3 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv - float2(0.0f, 3.0f / size.y), 0).rgb;
+        const float3 around = (l0 + l1 + l2 + l3) * 0.25f;
+        const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+        if ((under.a > zWater + 1500.0f) && (abs(dot(under.rgb - around, luma)) > 0.2f * dot(around, luma))) {
+            under.rgb = around;
+        }
+    }
+
     // Some river beds write no depth, so they read as nothing there: those count as this deep.
     const float BedDepth = 45.0f;
     const bool bedHasDepth = under.a < zWater + 1500.0f;
     const float along = bedHasDepth ? (max(under.a - zWater, 0.0f) * dist / zWater) : (BedDepth / max(V.y, 0.15f)); // how far the view goes through the water
     const float3 ground = p - V * along;
     const float depth = max(p.y - ground.y, 0.0f);
+    if ((f.hifi12.y > 7.5f) && (f.hifi12.y < 8.5f)) {
+        return saturate(distance(p, surface) / 20.0f).xxx * 0.5f;
+    }
     if ((f.hifi12.y > 5.5f) && (f.hifi12.y < 6.5f)) {
         const float gap = under.a - zWater;
         return float3(saturate(gap / 50.0f), saturate(gap / 500.0f), saturate(gap / 5000.0f)) * 0.3f;
@@ -663,7 +681,7 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
     // Caustics: thin lines of light moving over what's under the water, gone with depth and where no sun gets in.
     if (f.hifi11.w > 0.0f) {
         const float t = f.hifi4.x * f.hifi9.z;
-        const float2 c = ground.xz + f.hifi5.xy * depth * 0.3f;
+        const float2 c = p.xz; // on the world, not on where the view meets a bed whose depth is often only assumed: that slid as the camera moved
         const float r1 = 1.0f - abs(jfgWaterNoise(c / 26.0f + float2(t * 0.11f, t * 0.07f)) * 2.0f - 1.0f);
         const float r2 = 1.0f - abs(jfgWaterNoise(c / 19.0f - float2(t * 0.09f, -t * 0.12f)) * 2.0f - 1.0f);
         const float lines = pow(min(r1, r2), 7.0f);
@@ -696,14 +714,36 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
         const bool ahead = look.z > 0.0f;
         const float2 lookUV = look.xy + rippleShift * ((hitDistance >= 0.0f) ? (28.0f / max(look.z, 30.0f)) : 0.2f);
         const bool inPicture = ahead && all(lookUV > 0.0f) && all(lookUV < 1.0f);
+        if ((f.hifi12.y > 9.5f) && (hitDistance >= 0.0f)) {
+            // Bands, as the tone map hides exact values: distance along the ray (r), height above the water (g), each 0 to 5.
+            const float rise = origin.y + R.y * hitDistance - p.y;
+            const float bandT = (hitDistance < 50.0f) ? 0.0f : ((hitDistance < 150.0f) ? 1.0f : ((hitDistance < 400.0f) ? 2.0f : ((hitDistance < 800.0f) ? 3.0f : ((hitDistance < 1300.0f) ? 4.0f : 5.0f))));
+            const float bandH = (rise < 5.0f) ? 0.0f : ((rise < 25.0f) ? 1.0f : ((rise < 75.0f) ? 2.0f : ((rise < 200.0f) ? 3.0f : ((rise < 500.0f) ? 4.0f : 5.0f))));
+            return float3(bandT / 5.0f, bandH / 5.0f, 0.0f);
+        }
+
+        if (f.hifi12.y > 8.5f) {
+            if (hitDistance < 0.0f) {
+                return float3(0.0f, 0.0f, 0.3f);
+            }
+            if (!inPicture) {
+                return float3(0.3f, 0.3f, 0.0f);
+            }
+            const float pictureDepth = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, lookUV, 0).a;
+            return (abs(pictureDepth - look.z) < 25.0f + look.z * 0.05f) ? float3(0.0f, 0.3f, 0.0f) : ((pictureDepth < look.z) ? float3(0.3f, 0.0f, 0.0f) : float3(0.3f, 0.0f, 0.3f));
+        }
+
         if (hitDistance >= 0.0f) {
-            // In view: its own colour there. Hidden or above the picture's edge: the nearest the picture has of the surroundings.
-            const float2 spot = ahead ? clamp(lookUV, float2(0.02f, 0.02f), float2(0.98f, 0.98f)) : float2(saturate(uv.x), 0.02f);
-            const float4 seen = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, spot, 0);
-            const bool known = inPicture && (abs(seen.a - look.z) < 25.0f + look.z * 0.05f);
-            // Off the picture it's a guess from its edge: half of it, faded in from the sides so it never shows as a sheet with a hard edge.
-            const float sides = saturate(min(spot.x, 1.0f - spot.x) * 6.0f);
-            mirrored = known ? seen.rgb : (inPicture ? (mirrored * 0.5f) : lerp(mirrored, seen.rgb * 0.8f, 0.5f * sides));
+            // Only a spot the camera really sees. Guessing the rest from the picture's edge drew long streaks across the water.
+            if (inPicture) {
+                // A second ray from the camera: nothing in the way means the picture has that spot.
+                const float3 hitPoint = origin + R * hitDistance;
+                const float3 toHit = hitPoint - f.camera.xyz;
+                const float seenFrom = length(toHit);
+                if (jfgRayDistance(f.camera.xyz, toHit / seenFrom, seenFrom - 6.0f) < 0.0f) {
+                    mirrored = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, lookUV, 0).rgb;
+                }
+            }
         }
         else if (inPicture) {
             const float4 seen = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, lookUV, 0);
@@ -736,8 +776,10 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
 
     // Sun glints: far brighter than white, so bloom takes them.
     if (f.hifi12.x > 0.0f) {
+        // Tiny facets of the world, so it's sparkles around the sun's reflection, not one blob sliding over the water.
         const float nh = saturate(dot(n, normalize(V + f.sunDir.xyz)));
-        result += sunLight * pow(nh, 900.0f) * 30.0f * f.hifi12.x;
+        const float facet = jfgWaterNoise(p.xz / 1.3f + f.hifi4.x * f.hifi9.z * 0.6f);
+        result += sunLight * pow(nh, 500.0f) * smoothstep(0.72f, 0.92f, facet) * 18.0f * f.hifi12.x;
     }
 
     return result;
