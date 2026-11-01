@@ -2638,7 +2638,8 @@ namespace RT64 {
         // JFG PORT: High Fidelity's grass: on the textures listed for it, facing up, near the camera. A grid in the world and a
         // hash of each cell, so a blade stays put as the camera moves. Green ground (by its vertex colours) grows it thick, bare
         // soil in rare dry clumps; near what walks or stands there (each object's position) it stays short.
-        if (jfgPairHasLevel && !jfgFrameData.empty() && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_grass[0].load(std::memory_order_relaxed) > 0.5f)) {
+        // The camera comes from this frame's own points: setJfgLights runs after this, and the renderers take turns.
+        if (jfgPairHasLevel && !p.curWorkload->jfgPoints.empty() && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_grass[0].load(std::memory_order_relaxed) > 0.5f)) {
             std::lock_guard<std::mutex> grassLock(rt64_jfg_grass_mutex);
             const float density = rt64_jfg_hifi_grass[1].load(std::memory_order_relaxed);
             const float dry = rt64_jfg_hifi_grass[2].load(std::memory_order_relaxed);
@@ -2646,7 +2647,7 @@ namespace RT64 {
             const float reach = rt64_jfg_hifi_grass[4].load(std::memory_order_relaxed);
             const float brightness = rt64_jfg_hifi_grass[5].load(std::memory_order_relaxed);
             const float flowers = rt64_jfg_hifi_grass[6].load(std::memory_order_relaxed);
-            const float camX = float(jfgFrameData[0].camera.x), camZ = float(jfgFrameData[0].camera.z);
+            const float camX = float(p.curWorkload->jfgPoints[0].position.x), camZ = float(p.curWorkload->jfgPoints[0].position.z);
             thread_local std::vector<hlslpp::float3> keepShort;
             keepShort.clear();
             for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (keepShort.size() < 96); pr++) {
