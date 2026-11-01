@@ -105,6 +105,8 @@ namespace RT64 {
         RenderPipeline *postBlendDitherNoiseSubNegativePipeline = nullptr;
         RenderPipeline *ssaoPipeline = nullptr; // JFG PORT
         RenderPipeline *ssaoBlurPipeline = nullptr; // JFG PORT: bloom layout
+        RenderPipeline *hifiSkyPipeline = nullptr;
+        RenderPipeline *hifiSkyCompositePipeline = nullptr;
         RenderPipeline *hifiMeasurePipeline = nullptr; // JFG PORT: High Fidelity, bloom layout
         RenderPipeline *hifiExposePipeline = nullptr;
         RenderPipeline *hifiTonemapPipeline = nullptr;

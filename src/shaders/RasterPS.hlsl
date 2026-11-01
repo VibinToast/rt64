@@ -22,6 +22,7 @@ StructuredBuffer<JfgLight> jfgLights : register(t69, space0);
 StructuredBuffer<JfgObjectLight> jfgObjects : register(t72, space0);
 // ... and what the lighting needs once per frame: camera, directional light, materials, shadow fade.
 StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
+#include "JfgSky.hlsli"
 // ... and the shadow maps of the nearest lights: a cube each, one atlas row of six faces (JfgShadow.hlsli).
 Texture2D<float> jfgShadowMap : register(t73, space0);
 
@@ -867,7 +868,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
 
         if (jfgF.sunDir.w > 0.5f) {
-            const float3 sun = jfgF.sunColor.rgb * jfgF.sunColor.w * jfgSunVisibility(vertexWorldPos.xyz, n, darkness);
+            const float3 sun = jfgF.sunColor.rgb * jfgF.sunColor.w * jfgSunVisibility(vertexWorldPos.xyz, n, darkness) * jfgCloudLit(vertexWorldPos.xyz, jfgF);
             brightness += sun * saturate(dot(nb, jfgF.sunDir.xyz));
             jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, sun, jfgShineStrengthChar, jfgSharpnessChar);
         }
@@ -961,7 +962,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             if (gConstants.padding.x & RASTER_JFG_LINEAR) {
                 // High Fidelity: the sun's hue at its own strength: real sunlight against the level's painted ambient.
                 const float sunPeak = max(jfgF.sunColor.r, max(jfgF.sunColor.g, jfgF.sunColor.b));
-                const float3 sunLinear = pow(jfgF.sunColor.rgb / max(sunPeak, 1e-3f), 2.2f) * jfgF.hifi.x * jfgSunVisibility(vertexWorldPos.xyz, jfgFlatNormal, darkness) * jfgPomSun;
+                const float3 sunLinear = pow(jfgF.sunColor.rgb / max(sunPeak, 1e-3f), 2.2f) * jfgF.hifi.x * jfgSunVisibility(vertexWorldPos.xyz, jfgFlatNormal, darkness) * jfgPomSun * jfgCloudLit(vertexWorldPos.xyz, jfgF);
                 jfgLightLinear += sunLinear * saturate(dot(nb, jfgF.sunDir.xyz));
                 jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, pow(sunLinear, 1.0f / 2.2f), jfgShineStrength, jfgSharpness);
             }

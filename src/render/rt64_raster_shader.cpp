@@ -28,6 +28,7 @@
 #include "shaders/SsaoPS.hlsl.spirv.h"
 #include "shaders/SsaoPSMS.hlsl.spirv.h"
 #include "shaders/FogPS.hlsl.spirv.h"
+#include "shaders/HifiSkyPS.hlsl.spirv.h"
 #include "shaders/FogPSMS.hlsl.spirv.h"
 #include "shaders/VignettePS.hlsl.spirv.h"
 #include "shaders/BloomExtractPS.hlsl.spirv.h"
@@ -58,6 +59,7 @@
 #   include "shaders/SsaoPS.hlsl.dxil.h"
 #   include "shaders/SsaoPSMS.hlsl.dxil.h"
 #   include "shaders/FogPS.hlsl.dxil.h"
+#   include "shaders/HifiSkyPS.hlsl.dxil.h"
 #   include "shaders/FogPSMS.hlsl.dxil.h"
 #   include "shaders/VignettePS.hlsl.dxil.h"
 #   include "shaders/BloomExtractPS.hlsl.dxil.h"
@@ -87,6 +89,7 @@
 #   include "shaders/SsaoPS.hlsl.metal.h"
 #   include "shaders/SsaoPSMS.hlsl.metal.h"
 #   include "shaders/FogPS.hlsl.metal.h"
+#   include "shaders/HifiSkyPS.hlsl.metal.h"
 #   include "shaders/FogPSMS.hlsl.metal.h"
 #   include "shaders/VignettePS.hlsl.metal.h"
 #   include "shaders/BloomExtractPS.hlsl.metal.h"
@@ -674,6 +677,27 @@ namespace RT64 {
             ssaoDesc.pixelShader = ssaoPixelShader.get();
             ssaoPipeline = device->createGraphicsPipeline(ssaoDesc);
 
+            // JFG PORT: High Fidelity's sky, the same way into a float buffer (HifiSkyPS.hlsl).
+            std::unique_ptr<RenderShader> hifiSkyShader;
+#   ifdef _WIN32
+            if (shaderFormat == RenderShaderFormat::DXIL) {
+                hifiSkyShader = device->createShader(HifiSkyPSBlobDXIL, std::size(HifiSkyPSBlobDXIL), "PSMain", shaderFormat);
+            }
+#   endif
+            if (shaderFormat == RenderShaderFormat::SPIRV) {
+                hifiSkyShader = device->createShader(HifiSkyPSBlobSPIRV, std::size(HifiSkyPSBlobSPIRV), "PSMain", shaderFormat);
+            }
+#   ifdef __APPLE__
+            if (shaderFormat == RenderShaderFormat::METAL) {
+                hifiSkyShader = device->createShader(HifiSkyPSBlobMSL, std::size(HifiSkyPSBlobMSL), "PSMain", shaderFormat);
+            }
+#   endif
+            if (hifiSkyShader != nullptr) {
+                RenderGraphicsPipelineDesc skyDesc = ssaoDesc;
+                skyDesc.pixelShader = hifiSkyShader.get();
+                hifiSkyPipeline = device->createGraphicsPipeline(skyDesc);
+            }
+
             // JFG PORT: the same pass with ray-traced occlusion (SsaoPS with JFG_RAY_QUERY).
             if (device->getCapabilities().rayQuery) {
                 std::unique_ptr<RenderShader> ssaoRayPixelShader;
@@ -907,6 +931,10 @@ namespace RT64 {
                 bloomBlend.srcBlend = RenderBlend::ONE;
                 bloomBlend.dstBlend = RenderBlend::ZERO;
                 hifiTonemapPipeline = device->createGraphicsPipeline(bloomDesc);
+
+                // The sky's float buffer scaled onto the picture, replacing what's there.
+                bloomDesc.pixelShader = bloomCompositeShader.get();
+                hifiSkyCompositePipeline = device->createGraphicsPipeline(bloomDesc);
             }
         }
     }

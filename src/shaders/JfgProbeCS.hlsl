@@ -34,6 +34,7 @@ RWStructuredBuffer<JfgProbe> jfgProbes : register(u6, space0);
 #define JFG_ALBEDO 0.6f
 
 #include "JfgProbes.hlsli"
+#include "JfgSky.hlsli"
 
 groupshared float4 gsCube[JFG_PROBE_RAYS][6];
 groupshared float gsDistance[JFG_PROBE_RAYS];
@@ -144,7 +145,7 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
             const float facing = saturate(dot(n, f.sunDir.xyz));
             if ((facing > 0.0f) && jfgOpen(p, p + f.sunDir.xyz * (hifi ? min(rayDesc.TMax + spacing * 8.0f, 2500.0f) : (rayDesc.TMax + spacing * 8.0f)))) {
                 const float3 sunHue = f.sunColor.rgb / max(max(f.sunColor.r, max(f.sunColor.g, f.sunColor.b)), 1e-3f);
-                light += (hifi ? (pow(sunHue, 2.2f) * f.hifi.x) : f.sunColor.rgb) * facing;
+                light += (hifi ? (pow(sunHue, 2.2f) * f.hifi.x * jfgCloudLit(p, f)) : f.sunColor.rgb) * facing;
             }
         }
 
