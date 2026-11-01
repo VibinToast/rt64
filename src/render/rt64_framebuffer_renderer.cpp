@@ -89,6 +89,9 @@ std::atomic<int> rt64_jfg_debug_normal{ 0 };   // show the surface direction as 
 // JFG PORT: High Fidelity: linear light in float targets, tone mapped right before the HUD (submitRasterScene).
 extern std::atomic<int> rt64_jfg_float_target; // rt64_render_target.cpp
 std::atomic<int> rt64_jfg_hifi{ 0 };
+std::atomic<float> rt64_jfg_hifi_sun{ 2.0f };
+std::atomic<float> rt64_jfg_hifi_sky{ 0.6f };
+std::atomic<float> rt64_jfg_hifi_ambient{ 0.6f };
 std::atomic<float> rt64_jfg_hifi_exposure{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_bloom{ 0.3f };
 std::atomic<float> rt64_jfg_hifi_saturation{ 1.0f };
@@ -362,6 +365,8 @@ namespace RT64 {
         jfgShadowRetiredFramebuffers.clear();
         jfgShadowIndices.clear();
         jfgShadowObjectIndices.clear(); // JFG PORT
+        jfgShadowCutIndices.clear();
+        jfgShadowCutTiles.clear();
         jfgFrame++;
         renderIndicesVector.clear();
         rspSmoothNormalVector.clear();
@@ -2719,8 +2724,27 @@ namespace RT64 {
                             const uint32_t shadowStart = call.meshDesc.faceIndicesStart;
                             const uint32_t shadowEnd = shadowStart + call.callDesc.triangleCount * 3;
                             const bool shadowWorld = (proj.type == Projection::Type::Perspective) && (call.callDesc.jfgLevel || call.shaderDesc.otherMode.zUpd());
-                            if (!triangles.vertexTestZ && shadowWorld && (shadowEnd > shadowStart) && (shadowEnd <= drawData.faceIndices.size())) {
-                                jfgShadowCandidates.push_back({ shadowStart, shadowEnd, proj.transformsIndex, call.callDesc.jfgLevel });
+                            // High Fidelity: a draw that sits on the camera is the sky's dome, which would shade everything under it.
+                            bool jfgOnCamera = false;
+                            if (!call.callDesc.jfgLevel && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (proj.transformsIndex < drawData.viewTransforms.size())) {
+                                const int64_t world = jfgCallWorld(call);
+                                if ((world >= 0) && (size_t(world) < drawData.worldTransforms.size())) {
+                                    const hlslpp::float4x4 viewInverse = hlslpp::inverse(hlslpp::float4x4(drawData.viewTransforms[proj.transformsIndex]));
+                                    const hlslpp::float4x4 worldMatrix = drawData.worldTransforms[size_t(world)];
+                                    const float dx = float(worldMatrix[3][0]) - float(viewInverse[3][0]);
+                                    const float dy = float(worldMatrix[3][1]) - float(viewInverse[3][1]);
+                                    const float dz = float(worldMatrix[3][2]) - float(viewInverse[3][2]);
+                                    jfgOnCamera = (dx * dx + dy * dy + dz * dz) < 100.0f;
+                                    static const bool logSky = getenv("RT64_JFG_DEBUG_SKY") != nullptr;
+                                    if (logSky && jfgOnCamera) {
+                                        fprintf(stderr, "[RT64 JFG] sky draw: %u triangles\n", call.callDesc.triangleCount);
+                                    }
+                                }
+                            }
+
+                            if (!jfgOnCamera && !triangles.vertexTestZ && shadowWorld && (shadowEnd > shadowStart) && (shadowEnd <= drawData.faceIndices.size())) {
+                                const bool jfgCut = (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (call.shaderDesc.otherMode.alphaCompare() != G_AC_NONE) && (call.callDesc.tileCount > 0);
+                                jfgShadowCandidates.push_back({ shadowStart, shadowEnd, proj.transformsIndex, call.callDesc.jfgLevel, jfgCut, call.callDesc.tileIndex });
                             }
                             break;
                         }
@@ -2873,8 +2897,11 @@ namespace RT64 {
 
             // The level's first, the characters' and objects' after it (endFramebuffers), so the ray-traced scene can tell them apart.
             if (keep) {
-                std::vector<uint32_t> &dst = c.level ? jfgShadowIndices : jfgShadowObjectIndices;
+                std::vector<uint32_t> &dst = c.cut ? jfgShadowCutIndices : (c.level ? jfgShadowIndices : jfgShadowObjectIndices);
                 dst.insert(dst.end(), drawData.faceIndices.begin() + c.start, drawData.faceIndices.begin() + c.end);
+                if (c.cut) {
+                    jfgShadowCutTiles.insert(jfgShadowCutTiles.end(), (c.end - c.start) / 3, c.tile);
+                }
             }
         }
 
@@ -3025,6 +3052,8 @@ namespace RT64 {
             floorf(float(camera.z) / giSpacing) - float(JFG_PROBES_Z / 2), 0.0f };
         frame.sky = { params[32], params[33], params[34], params[30] };
         frame.reflect = { params[35], params[36], 0.0f, 0.0f }; // z and w in endFramebuffers
+        frame.hifi = { rt64_jfg_hifi_sun.load(std::memory_order_relaxed), rt64_jfg_hifi_sky.load(std::memory_order_relaxed), rt64_jfg_hifi_ambient.load(std::memory_order_relaxed),
+            ((rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0)) ? 1.0f : 0.0f };
         jfgFrameData.assign(1, frame);
 
         jfgLightCount = uint32_t(jfgLights.size());
@@ -3093,7 +3122,19 @@ namespace RT64 {
         // ... with the characters' and objects' after the level's (recordJfgScene).
         jfgShadowLevelIndexCount = uint32_t(jfgShadowIndices.size());
         jfgShadowIndices.insert(jfgShadowIndices.end(), jfgShadowObjectIndices.begin(), jfgShadowObjectIndices.end());
+        jfgShadowObjectIndexCount = uint32_t(jfgShadowObjectIndices.size());
         jfgShadowObjectIndices.clear();
+        if (!jfgFrameData.empty()) {
+            const float cutPart = float(((jfgShadowLevelIndexCount >= 3) ? 1 : 0) + ((jfgShadowObjectIndexCount >= 3) ? 1 : 0));
+            jfgFrameData[0].hifi2 = { jfgShadowCutIndices.empty() ? -1.0f : cutPart, float(jfgShadowIndices.size()), 0.0f, 0.0f };
+        }
+
+        jfgShadowIndices.insert(jfgShadowIndices.end(), jfgShadowCutIndices.begin(), jfgShadowCutIndices.end());
+        if (jfgShadowCutTiles.empty()) {
+            jfgShadowCutTiles.push_back(0);
+        }
+
+        shaderUploads.push_back({ jfgShadowCutTiles.data(), { 0, jfgShadowCutTiles.size() }, sizeof(uint32_t), RenderBufferFlag::STORAGE, { }, &jfgShadowCutTilesBuffer });
 
         shaderUploads.push_back({ jfgShadowIndices.data(), { 0, jfgShadowIndices.size() }, sizeof(uint32_t),
             RenderBufferFlag::INDEX | (worker->device->getCapabilities().raytracing ? RenderBufferFlag::ACCELERATION_STRUCTURE_INPUT : RenderBufferFlag::NONE), { }, &jfgShadowIndicesBuffer });
@@ -3484,8 +3525,9 @@ namespace RT64 {
         // the level (the sky occlusion's) can pass through them while every other ray takes them as opaque (FORCE_OPAQUE).
         const uint32_t vertexCount = uint32_t(outputBuffers->jfgWorldPosBuffer.allocatedSize / (sizeof(float) * 4));
         const uint32_t levelCount = std::min(jfgShadowLevelIndexCount, uint32_t(jfgShadowIndices.size()));
-        const uint32_t objectCount = uint32_t(jfgShadowIndices.size()) - levelCount;
-        RenderBottomLevelASMesh meshes[2];
+        const uint32_t objectCount = std::min(jfgShadowObjectIndexCount, uint32_t(jfgShadowIndices.size()) - levelCount);
+        const uint32_t cutCount = uint32_t(jfgShadowIndices.size()) - levelCount - objectCount;
+        RenderBottomLevelASMesh meshes[3];
         uint32_t meshCount = 0;
         if (levelCount >= 3) {
             meshes[meshCount++] = RenderBottomLevelASMesh(RenderBufferReference(indices), RenderBufferReference(worldPos), RenderFormat::R32_UINT,
@@ -3497,10 +3539,19 @@ namespace RT64 {
                 RenderFormat::R32_UINT, RenderFormat::R32G32B32_FLOAT, objectCount, vertexCount, sizeof(float) * 4, false);
         }
 
+        if (cutCount >= 3) {
+            meshes[meshCount++] = RenderBottomLevelASMesh(RenderBufferReference(indices, uint64_t(levelCount + objectCount) * sizeof(uint32_t)), RenderBufferReference(worldPos),
+                RenderFormat::R32_UINT, RenderFormat::R32G32B32_FLOAT, cutCount, vertexCount, sizeof(float) * 4, false);
+        }
+
         if (meshCount == 0) {
             meshes[meshCount++] = RenderBottomLevelASMesh(RenderBufferReference(indices), RenderBufferReference(worldPos), RenderFormat::R32_UINT,
                 RenderFormat::R32G32B32_FLOAT, 3, vertexCount, sizeof(float) * 4, true);
         }
+
+        descCommonSet->setBuffer(descCommonSet->jfgSceneIndices, indices, uint64_t(jfgShadowIndices.size()) * sizeof(uint32_t));
+        descCommonSet->setBuffer(descCommonSet->jfgCutTiles, jfgShadowCutTilesBuffer.get(), uint64_t(jfgShadowCutTiles.size()) * sizeof(uint32_t));
+        descCommonSet->setBuffer(descCommonSet->jfgSceneTexcoords, outputBuffers->genTexCoordBuffer.buffer.get(), outputBuffers->genTexCoordBuffer.allocatedSize);
 
         RenderBottomLevelASBuildInfo bottomInfo;
         device->setBottomLevelASBuildInfo(bottomInfo, meshes, meshCount, true, false);

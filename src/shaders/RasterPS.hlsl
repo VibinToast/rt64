@@ -25,6 +25,46 @@ StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
 // ... and the shadow maps of the nearest lights: a cube each, one atlas row of six faces (JfgShadow.hlsli).
 Texture2D<float> jfgShadowMap : register(t73, space0);
 
+// JFG PORT: High Fidelity: a material map at u, v and a mipmap: a plain bilinear read that wraps, or stops at the tile's
+// edge on an axis that clamps (maps have mipmaps of their own, and parallax asks many times per pixel, too often to inline
+// the N64's full sampling).
+float4 jfgMapAt(float2 uv, RDPTile rdpTile, GPUTile base, uint index, int lod) {
+    Texture2D map = gTextures[NonUniformResourceIndex(index)];
+    uint width, height;
+    map.GetDimensions(width, height);
+    const int2 top = int2(width, height);
+    const float2 scale = base.tcScale * float2(top) / max(base.textureDimensions.xy, float2(1.0f, 1.0f));
+    const int2 size = max(top >> lod, int2(1, 1));
+    const float2 c = (uv * float2(rdpTile.shifts, rdpTile.shiftt) * scale - (float2(rdpTile.uls, rdpTile.ult) * scale) / 4.0f) * float2(size) / float2(top) - 0.5f;
+    const float2 toLevel = scale * float2(size) / float2(top) / 4.0f;
+    const float2 last = float2(rdpTile.lrs - rdpTile.uls, rdpTile.lrt - rdpTile.ult) * toLevel;
+    float2 d = c;
+    if (rdpTile.cms & G_TX_CLAMP) {
+        d.x = clamp(d.x, 0.0f, max(min(last.x, float(size.x - 1)), 0.0f));
+    }
+
+    if (rdpTile.cmt & G_TX_CLAMP) {
+        d.y = clamp(d.y, 0.0f, max(min(last.y, float(size.y - 1)), 0.0f));
+    }
+
+    const int2 i = int2(floor(d));
+    const float2 f = d - float2(i);
+    const int2 a = ((i % size) + size) % size;
+    const int2 b = (a + int2(1, 1)) % size;
+    return lerp(lerp(map.Load(int3(a.x, a.y, lod)), map.Load(int3(b.x, a.y, lod)), f.x),
+        lerp(map.Load(int3(a.x, b.y, lod)), map.Load(int3(b.x, b.y, lod)), f.x), f.y);
+}
+
+// JFG PORT: High Fidelity: how far down a map's mipmaps a pixel's footprint reaches.
+float jfgMapLod(float2 duvdx, float2 duvdy, GPUTile base, uint index, RDPTile rdpTile) {
+    uint width, height;
+    gTextures[NonUniformResourceIndex(index)].GetDimensions(width, height);
+    const float2 scale = float2(rdpTile.shifts, rdpTile.shiftt) * base.tcScale * float2(width, height) / max(base.textureDimensions.xy, float2(1.0f, 1.0f));
+    const float2 fx = duvdx * scale;
+    const float2 fy = duvdy * scale;
+    return clamp(0.5f * log2(max(max(dot(fx, fx), dot(fy, fy)), 1e-6f)), 0.0f, 9.0f);
+}
+
 #ifdef JFG_RAY_QUERY
 // JFG PORT: ray-traced shadows (FramebufferRenderer::recordJfgScene): the frame's shadow casters in the world, the level
 // and the characters and objects drawn through its camera.
@@ -34,6 +74,27 @@ StructuredBuffer<JfgProbe> jfgProbes : register(t75, space0);
 #include "JfgProbes.hlsli"
 // ... and the last frame's 3D picture, before fog, glow and the HUD (FramebufferRenderer copyReflectPicture).
 Texture2D<float4> jfgPicture : register(t76, space0);
+// ... and for High Fidelity's shadows through holes: the scene's triangles, each cut-out triangle's tile and the vertices'
+// texture coordinates (FramebufferRenderer::recordJfgScene).
+ByteAddressBuffer jfgSceneIndices : register(t77, space0);
+ByteAddressBuffer jfgCutTiles : register(t78, space0);
+ByteAddressBuffer jfgSceneTexcoords : register(t79, space0);
+
+// Whether a cut-out triangle (leaves, fences) is solid where a ray crosses it: its replacement texture's alpha there.
+bool jfgCutSolid(uint primitive, float2 bary, JfgFrame f) {
+    const uint first = uint(f.hifi2.y) + primitive * 3;
+    const float2 uv0 = asfloat(jfgSceneTexcoords.Load2(jfgSceneIndices.Load(first * 4) * 8));
+    const float2 uv1 = asfloat(jfgSceneTexcoords.Load2(jfgSceneIndices.Load((first + 1) * 4) * 8));
+    const float2 uv2 = asfloat(jfgSceneTexcoords.Load2(jfgSceneIndices.Load((first + 2) * 4) * 8));
+    const uint tile = jfgCutTiles.Load(primitive * 4);
+    const GPUTile gpuTile = GPUTiles[tile];
+    if (gpuTileFlagRawTMEM(gpuTile.flags)) {
+        return true; // no replacement: the texture memory isn't plain colours
+    }
+
+    const float2 uv = uv0 * (1.0f - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+    return jfgMapAt(uv, RDPTiles[tile], gpuTile, gpuTile.textureIndex, 1).a >= 0.5f;
+}
 
 // How far along a ray the nearest surface is, or -1 when there is none within tMax.
 float jfgRayDistance(float3 origin, float3 dir, float tMax) {
@@ -101,9 +162,20 @@ float jfgRayLit(float3 p, float3 n, float3 target, float gap) {
     ray.Direction = toTarget / distanceToTarget;
     ray.TMin = 0.5f;
     ray.TMax = distanceToTarget - gap;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> query;
+    // The objects' part is built not opaque for the sky rays (SsaoPS), so each of its triangles is accepted here; a
+    // cut-out's only where solid.
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
-    query.Proceed();
+    const JfgFrame cutFrame = jfgFrame[0];
+    while (query.Proceed()) {
+        if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+            if ((int(query.CandidateGeometryIndex()) != int(cutFrame.hifi2.x)) ||
+                jfgCutSolid(query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), cutFrame)) {
+                query.CommitNonOpaqueTriangleHit();
+            }
+        }
+    }
+
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.0f : 1.0f;
 }
 
@@ -249,7 +321,9 @@ float jfgSunVisibility(float3 p, float3 n, float darkness) {
 #ifdef JFG_RAY_QUERY
     // Ray-traced (characters.z): towards the light, as far as its shadow map's depth range reaches.
     if (f.characters.z > 0.5f) {
-        const float sunReach = 2.0f * f.extra.y;
+        // High Fidelity: only what's near casts sun shadows: some levels have stray polygons far above them, which shade all
+        // of the ground (over 3000 units away at level 47).
+        const float sunReach = (f.hifi.w > 0.5f) ? min(2.0f * f.extra.y, 2500.0f) : (2.0f * f.extra.y);
         const float3 sunTarget = p + f.sunDir.xyz * sunReach;
         return 1.0f - darkness * jfgRayGraze(p, n, sunTarget) * (1.0f - jfgRaySoft(p, n, sunTarget, 0.0f, sunReach * tan(f.rays.y)));
     }
@@ -297,46 +371,6 @@ float4 jfgSampleMaterial(OtherMode otherMode, RenderFlags flags, float2 uv, floa
     return sampleTexture(otherMode, flags, uv, ddxUV, ddyUV, rdpTile, tile, false);
 }
 
-// JFG PORT: High Fidelity: a material map at u, v and a mipmap: a plain bilinear read that wraps, or stops at the tile's
-// edge on an axis that clamps (maps have mipmaps of their own, and parallax asks many times per pixel, too often to inline
-// the N64's full sampling).
-float4 jfgMapAt(float2 uv, RDPTile rdpTile, GPUTile base, uint index, int lod) {
-    Texture2D map = gTextures[NonUniformResourceIndex(index)];
-    uint width, height;
-    map.GetDimensions(width, height);
-    const int2 top = int2(width, height);
-    const float2 scale = base.tcScale * float2(top) / max(base.textureDimensions.xy, float2(1.0f, 1.0f));
-    const int2 size = max(top >> lod, int2(1, 1));
-    const float2 c = (uv * float2(rdpTile.shifts, rdpTile.shiftt) * scale - (float2(rdpTile.uls, rdpTile.ult) * scale) / 4.0f) * float2(size) / float2(top) - 0.5f;
-    const float2 toLevel = scale * float2(size) / float2(top) / 4.0f;
-    const float2 last = float2(rdpTile.lrs - rdpTile.uls, rdpTile.lrt - rdpTile.ult) * toLevel;
-    float2 d = c;
-    if (rdpTile.cms & G_TX_CLAMP) {
-        d.x = clamp(d.x, 0.0f, max(min(last.x, float(size.x - 1)), 0.0f));
-    }
-
-    if (rdpTile.cmt & G_TX_CLAMP) {
-        d.y = clamp(d.y, 0.0f, max(min(last.y, float(size.y - 1)), 0.0f));
-    }
-
-    const int2 i = int2(floor(d));
-    const float2 f = d - float2(i);
-    const int2 a = ((i % size) + size) % size;
-    const int2 b = (a + int2(1, 1)) % size;
-    return lerp(lerp(map.Load(int3(a.x, a.y, lod)), map.Load(int3(b.x, a.y, lod)), f.x),
-        lerp(map.Load(int3(a.x, b.y, lod)), map.Load(int3(b.x, b.y, lod)), f.x), f.y);
-}
-
-// JFG PORT: High Fidelity: how far down a map's mipmaps a pixel's footprint reaches.
-float jfgMapLod(float2 duvdx, float2 duvdy, GPUTile base, uint index, RDPTile rdpTile) {
-    uint width, height;
-    gTextures[NonUniformResourceIndex(index)].GetDimensions(width, height);
-    const float2 scale = float2(rdpTile.shifts, rdpTile.shiftt) * base.tcScale * float2(width, height) / max(base.textureDimensions.xy, float2(1.0f, 1.0f));
-    const float2 fx = duvdx * scale;
-    const float2 fy = duvdy * scale;
-    return clamp(0.5f * log2(max(max(dot(fx, fx), dot(fy, fy)), 1e-6f)), 0.0f, 9.0f);
-}
-
 // JFG PORT: ... and the map read between the two mipmaps either side of that.
 float4 jfgMapFiltered(float2 uv, float2 duvdx, float2 duvdy, RDPTile rdpTile, GPUTile base, uint index) {
     const float lod = jfgMapLod(duvdx, duvdy, base, index, rdpTile);
@@ -379,6 +413,9 @@ static bool jfgPbr = false;
 static float jfgPbrA2 = 1.0f;
 static float3 jfgPbrF0 = float3(0.04f, 0.04f, 0.04f);
 static float jfgPomSun = 1.0f; // parallax: how much of the sun the surface's own relief leaves here
+static float3 jfgLightLinear = float3(0.0f, 0.0f, 0.0f); // High Fidelity: light added to the surface, unclamped and linear
+static float3 jfgShadeHue = float3(1.0f, 1.0f, 1.0f); // ... and the hue of its vertex colours, which it multiplies
+static float jfgProbeShare = 0.0f; // ... and how much of its sky light the probes gave
 
 // JFG PORT: a light's shine (Blinn-Phong) on a surface facing nb, seen from the camera; shine = strength x how shiny
 // the texture is there. High Fidelity: GGX (height-correlated Smith, Schlick's Fresnel).
@@ -599,7 +636,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
                 const float3 gradU = (pomR1 * ddxVertexUV.x + pomR2 * ddyVertexUV.x) / pomDet;
                 const float3 gradV = (pomR1 * ddxVertexUV.y + pomR2 * ddyVertexUV.y) / pomDet;
                 const float3 pomView = normalize(pomToCamera);
-                const float pomDepth = 6.0f * pomFade; // world units at height 0
+                const float pomDepth = 3.0f * pomFade; // world units at height 0
                 const float pomCos = max(dot(pomView, jfgFlatNormal), 0.35f);
                 const float2 pomStep = float2(dot(pomView, gradU), dot(pomView, gradV)) * (-pomDepth / pomCos);
                 const uint pomIndex = JFG_MATERIAL_BASE + jfgPomSlot - 1;
@@ -609,7 +646,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
                 const int pomLod = int(jfgMapLod(ddxVertexUV, ddyVertexUV, gpuTile, pomIndex, rdpTile) + 0.5f);
                 float pomGap = 1.0f - jfgMapAt(textureUV, rdpTile, gpuTile, pomIndex, pomLod).a;
                 if (pomGap > 0.002f) {
-                    const int PomSteps = 14;
+                    const int PomSteps = 20;
                     pomPrevGap = -pomGap;
                     for (int i = 1; i <= PomSteps; i++) {
                         pomPrevT = pomT;
@@ -821,7 +858,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
                 const float strength = max(light.colorInner.r, max(light.colorInner.g, light.colorInner.b)) * reach;
                 const float visibility = ((strength > 0.004f) || (jfgFrame[0].rays.w < 0.5f)) ? jfgShadowVisibility(vertexWorldPos.xyz, jfgFlatNormal, light, darkness) : 1.0f;
                 const float3 lit = light.colorInner.rgb * reach * visibility;
-                added += lit * lerp(1.0f, towards, facing) * relief;
+                if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+                    jfgLightLinear += pow(max(lit, 0.0f), 2.2f) * lerp(1.0f, towards, facing) * relief;
+                }
+                else {
+                    added += lit * lerp(1.0f, towards, facing) * relief;
+                }
+
                 jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, l, lit, jfgShineStrength, jfgSharpness);
                 // The level's colours already hold the glow of its torches and lamps, so a shadow from one takes that
                 // too (as much as the light reaches there, up to material.w of the colour), and the detail shades it.
@@ -846,13 +889,45 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 
         if (jfgF.sunDir.w > 0.5f) {
             const float3 sun = jfgF.sunColor.rgb * jfgSunVisibility(vertexWorldPos.xyz, jfgFlatNormal, darkness) * jfgPomSun;
-            added += sun * saturate(dot(nb, jfgF.sunDir.xyz));
-            jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, sun, jfgShineStrength, jfgSharpness);
+            if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+                // High Fidelity: the sun's hue at its own strength: real sunlight against the level's painted ambient.
+                const float sunPeak = max(jfgF.sunColor.r, max(jfgF.sunColor.g, jfgF.sunColor.b));
+                const float3 sunLinear = pow(jfgF.sunColor.rgb / max(sunPeak, 1e-3f), 2.2f) * jfgF.hifi.x * jfgSunVisibility(vertexWorldPos.xyz, jfgFlatNormal, darkness) * jfgPomSun;
+                jfgLightLinear += sunLinear * saturate(dot(nb, jfgF.sunDir.xyz));
+                jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, pow(sunLinear, 1.0f / 2.2f), jfgShineStrength, jfgSharpness);
+            }
+            else {
+                added += sun * saturate(dot(nb, jfgF.sunDir.xyz));
+                jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, sun, jfgShineStrength, jfgSharpness);
+            }
         }
 
 #ifdef JFG_RAY_QUERY
-        added += jfgProbeIrradiance(vertexWorldPos.xyz, jfgNormal, jfgF) * jfgF.gi.x; // ray-traced indirect light and sky light
+        if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+            jfgProbeShare = jfgProbeCoverage(vertexWorldPos.xyz, jfgF) * jfgF.gi.w;
+            jfgLightLinear += jfgProbeIrradiance(vertexWorldPos.xyz, jfgNormal, jfgF) * jfgF.gi.x * jfgProbeShare; // the probes hold linear light then
+        }
+        else {
+            added += jfgProbeIrradiance(vertexWorldPos.xyz, jfgNormal, jfgF) * jfgF.gi.x; // ray-traced indirect light and sky light
+        }
 #endif
+
+        // High Fidelity: without the probes, the sky as light from above. Contact shadow: what's close above the surface
+        // (a character's feet) keeps the sky and the painted ambient off it.
+        float jfgContact = 1.0f;
+        if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f) * (1.0f - jfgProbeShare);
+#ifdef JFG_RAY_QUERY
+            if ((jfgF.characters.z > 0.5f) && (jfgCameraDistance < 1200.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
+                const float ContactReach = 45.0f;
+                const float3 up = (jfgFlatNormal.y < 0.0f) ? -jfgFlatNormal : jfgFlatNormal;
+                const float hitAt = jfgRayDistance(vertexWorldPos.xyz + up * 1.5f, up, ContactReach);
+                if (hitAt >= 0.0f) {
+                    jfgContact = 1.0f - 0.75f * saturate(1.0f - hitAt / ContactReach);
+                }
+            }
+#endif
+        }
 
         // The surface's own colour (maps.w): the light added takes the hue of the level's colours there (at full
         // brightness), so blue water lit by a white light stays blue when the ambient is down; nearly black colours
@@ -861,8 +936,16 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         const float3 shadeHue = lerp(float3(1.0f, 1.0f, 1.0f), shadeColor.rgb / max(shadePeak, 0.001f), smoothstep(0.01f, 0.05f, shadePeak));
         added *= lerp(float3(1.0f, 1.0f, 1.0f), shadeHue, saturate(jfgF.maps.w));
 
+        jfgLightLinear *= lerp(float3(1.0f, 1.0f, 1.0f), shadeHue, saturate(jfgF.maps.w));
         const float3 own = shadeColor.rgb * ambient * painted;
-        shadeColor.rgb = saturate(max(own - removed, own * 0.2f) + added);
+        if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+            jfgShadeHue = shadeColor.rgb / max(shadePeak, 0.05f);
+            // The ambient's strength is a linear scale, so it goes through the conversion's curve.
+            shadeColor.rgb = saturate(max(own - removed, own * 0.2f) * pow(jfgF.hifi.z * jfgContact, 1.0f / 2.2f));
+        }
+        else {
+            shadeColor.rgb = saturate(max(own - removed, own * 0.2f) + added);
+        }
     }
     float4 combinerColor;
     float alphaCompareValue;
@@ -882,6 +965,19 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     ccInputs.K4 = (instanceRDPParams[instanceIndex].convertK[4] / 255.0f);
     ccInputs.K5 = (instanceRDPParams[instanceIndex].convertK[5] / 255.0f);
     colorCombiner.run(ccInputs, combinerColor, alphaCompareValue);
+    // JFG PORT: High Fidelity: what the added light multiplies: the same combiner with the shade's hue alone.
+    float3 jfgAlbedo = float3(0.0f, 0.0f, 0.0f);
+    if ((gConstants.padding.x & RASTER_JFG_LINEAR) && any(jfgLightLinear > 0.0f)) {
+        ccInputs.shadeColor = float4(saturate(jfgShadeHue), shadeColor.a);
+        float4 albedoColor;
+        float albedoAlpha;
+        colorCombiner.run(ccInputs, albedoColor, albedoAlpha);
+        jfgAlbedo = pow(saturate(albedoColor.rgb), 2.2f);
+        // A see-through layer (water) gets the light on what's under it too: it would count twice at full strength.
+        if (Blender::usesAlphaBlend(otherMode)) {
+            jfgAlbedo *= 0.35f;
+        }
+    }
     
 #if 0
     // Alpha dither.
@@ -1048,6 +1144,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     if (gConstants.padding.x & RASTER_JFG_LINEAR) {
         const float3 c = max(resultColor.rgb, 0.0f);
         resultColor.rgb = lerp(c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f), step(0.04045f, c));
+        resultColor.rgb += jfgAlbedo * jfgLightLinear;
         if (jfgPbr) {
             // Metals have no diffuse colour, and the map's occlusion dims what isn't direct light; the sky's reflection
             // stands in for an environment (the sky's colour, less towards the ground, rougher means duller).

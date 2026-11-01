@@ -116,14 +116,20 @@ namespace RT64 {
         static const uint32_t JfgShadowRows = 4;
         RenderPipeline *jfgShadowPipeline = nullptr;
         std::vector<uint32_t> jfgShadowIndices;
+        std::vector<uint32_t> jfgShadowCutIndices; // High Fidelity: alpha-tested casters, after the objects' (endFramebuffers)
+        std::vector<uint32_t> jfgShadowCutTiles;   // ... and each of their triangles' tile
+        uint32_t jfgShadowObjectIndexCount = 0;    // how many of jfgShadowIndices are the objects'
         std::vector<uint32_t> jfgShadowObjectIndices; // characters' and objects' casters, put after the level's (endFramebuffers)
         uint32_t jfgShadowLevelIndexCount = 0; // ... how many of jfgShadowIndices are the level's
         struct JfgShadowCandidate {
             uint32_t start, end, transformsIndex;
             bool level;
+            bool cut = false; // High Fidelity: alpha-tested
+            uint32_t tile = 0;
         };
         std::vector<JfgShadowCandidate> jfgShadowCandidates; // one framebuffer's (addFramebuffer)
         BufferPair jfgShadowIndicesBuffer;
+        BufferPair jfgShadowCutTilesBuffer;
         RenderIndexBufferView jfgShadowIndexView;
         std::vector<hlslpp::float4> jfgShadowLights; // xyz = where the shadows are thrown from, w = far
         hlslpp::float4 jfgSunShadow = { 0.0f, 0.0f, 0.0f, 0.0f }; // the directional light's map: centre, half size (0 = none)

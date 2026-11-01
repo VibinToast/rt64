@@ -36,6 +36,7 @@ RWStructuredBuffer<JfgProbe> jfgProbes : register(u6, space0);
 #include "JfgProbes.hlsli"
 
 groupshared float4 gsCube[JFG_PROBE_RAYS][6];
+groupshared float gsDistance[JFG_PROBE_RAYS];
 
 bool jfgOpen(float3 origin, float3 target) {
     const float3 toTarget = target - origin;
@@ -94,6 +95,8 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
     const float3 dir = normalize(jfgRotate(float3(r * cos(phi), z, r * sin(phi)), axis, jfgHash(gConstants.frame * 7 + 11) * 6.2831853f));
 
     float3 radiance = float3(0.0f, 0.0f, 0.0f);
+    float hitDistance = spacing * 24.0f;
+    const bool hifi = f.hifi.w > 0.5f; // the probes hold linear light then
     RayDesc rayDesc;
     rayDesc.Origin = probePos;
     rayDesc.Direction = dir;
@@ -105,7 +108,7 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         // The surface hit: its triangle from the scene's indices (the objects' part after the level's).
         const uint geometry = query.CommittedGeometryIndex();
-        const uint base = ((geometry == 0) && (gConstants.levelPart != 0)) ? 0 : gConstants.levelIndexCount;
+        const uint base = (int(geometry) == int(f.hifi2.x)) ? uint(f.hifi2.y) : (((geometry == 0) && (gConstants.levelPart != 0)) ? 0 : gConstants.levelIndexCount);
         const uint first = base + query.CommittedPrimitiveIndex() * 3;
         const float3 a = jfgVertex(first);
         const float3 b = jfgVertex(first + 1);
@@ -113,6 +116,7 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
         float3 n = cross(b - a, c - a);
         n = (dot(n, n) > 1e-8f) ? normalize(n) : -dir;
         n = (dot(n, dir) > 0.0f) ? -n : n; // the side the ray came from
+        hitDistance = query.CommittedRayT();
         const float3 hit = probePos + dir * query.CommittedRayT();
         const float3 p = hit + n * 1.5f;
 
@@ -130,7 +134,7 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
                     const bool castsShadows = jl.shadow.w < 0.5f;
                     const float3 lightPos = jl.posRadius.xyz + float3(0.0f, castsShadows ? JFG_SHADOW_LIFT : 0.0f, 0.0f);
                     if (!castsShadows || jfgOpen(p, lightPos)) {
-                        light += jl.colorInner.rgb * reach * facing;
+                        light += (hifi ? pow(max(jl.colorInner.rgb, 0.0f), 2.2f) : jl.colorInner.rgb) * reach * facing;
                     }
                 }
             }
@@ -138,8 +142,9 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
 
         if (f.sunDir.w > 0.5f) {
             const float facing = saturate(dot(n, f.sunDir.xyz));
-            if ((facing > 0.0f) && jfgOpen(p, p + f.sunDir.xyz * (rayDesc.TMax + spacing * 8.0f))) {
-                light += f.sunColor.rgb * facing;
+            if ((facing > 0.0f) && jfgOpen(p, p + f.sunDir.xyz * (hifi ? min(rayDesc.TMax + spacing * 8.0f, 2500.0f) : (rayDesc.TMax + spacing * 8.0f)))) {
+                const float3 sunHue = f.sunColor.rgb / max(max(f.sunColor.r, max(f.sunColor.g, f.sunColor.b)), 1e-3f);
+                light += (hifi ? (pow(sunHue, 2.2f) * f.hifi.x) : f.sunColor.rgb) * facing;
             }
         }
 
@@ -148,7 +153,7 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
         radiance = light * JFG_ALBEDO;
     }
     else if (dir.y > 0.0f) {
-        radiance = f.sky.rgb * f.sky.w;
+        radiance = hifi ? (pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y) : (f.sky.rgb * f.sky.w);
     }
 
     // Into the ambient cube: each of the six directions weighted by how much the ray goes its way.
@@ -159,12 +164,15 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
     gsCube[ray][3] = (dir.y < 0.0f) ? float4(radiance * w.y, w.y) : float4(0.0f, 0.0f, 0.0f, 0.0f);
     gsCube[ray][4] = (dir.z > 0.0f) ? float4(radiance * w.z, w.z) : float4(0.0f, 0.0f, 0.0f, 0.0f);
     gsCube[ray][5] = (dir.z < 0.0f) ? float4(radiance * w.z, w.z) : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    gsDistance[ray] = hitDistance;
     GroupMemoryBarrierWithGroupSync();
 
     if (ray < 6) {
         float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float distanceSum = 0.0f;
         for (uint k = 0; k < JFG_PROBE_RAYS; k++) {
             sum += gsCube[k][ray];
+            distanceSum += gsDistance[k] * gsCube[k][ray].w;
         }
 
         float3 estimate = (sum.w > 1e-4f) ? (sum.rgb / sum.w) : float3(0.0f, 0.0f, 0.0f);
@@ -172,7 +180,8 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
         const JfgProbe old = jfgProbes[slot];
         const bool same = all(old.cell.xyz == cell) && (old.cell.w == JFG_PROBE_WRITTEN) && all(isfinite(old.cube[ray].rgb));
         const float keep = same ? saturate(f.gi.z) : 0.0f;
-        jfgProbes[slot].cube[ray] = float4(lerp(estimate, old.cube[ray].rgb, keep), 1.0f);
+        const float seenThisWay = (sum.w > 1e-4f) ? (distanceSum / sum.w) : spacing;
+        jfgProbes[slot].cube[ray] = float4(lerp(estimate, old.cube[ray].rgb, keep), lerp(seenThisWay, old.cube[ray].a, keep));
     }
 
     GroupMemoryBarrierWithGroupSync();

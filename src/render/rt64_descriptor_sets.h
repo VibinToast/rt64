@@ -160,6 +160,9 @@ namespace RT64 {
         uint32_t jfgScene;
         uint32_t jfgProbes;
         uint32_t jfgPicture;
+        uint32_t jfgSceneIndices;
+        uint32_t jfgCutTiles;
+        uint32_t jfgSceneTexcoords;
         uint32_t gLinearWrapWrapSampler;
         uint32_t gLinearWrapMirrorSampler;
         uint32_t gLinearWrapClampSampler;
@@ -244,6 +247,9 @@ namespace RT64 {
             jfgScene = raytracing ? builder.addAccelerationStructure(74) : 0; // the shadow casters for ray-traced shadows (RasterPS)
             jfgProbes = raytracing ? builder.addStructuredBuffer(75) : 0; // the indirect light's probes (RasterPS, JfgProbes.hlsli)
             jfgPicture = raytracing ? builder.addTexture(76) : 0; // the last frame's 3D picture, for ray-traced reflections (RasterPS)
+            jfgSceneIndices = raytracing ? builder.addByteAddressBuffer(77) : 0; // High Fidelity's shadows through holes (RasterPS)
+            jfgCutTiles = raytracing ? builder.addByteAddressBuffer(78) : 0;
+            jfgSceneTexcoords = raytracing ? builder.addByteAddressBuffer(79) : 0;
             gLinearWrapWrapSampler = builder.addImmutableSampler(7, samplerLibrary.linear.wrapWrap.get());
             gLinearWrapMirrorSampler = builder.addImmutableSampler(8, samplerLibrary.linear.wrapMirror.get());
             gLinearWrapClampSampler = builder.addImmutableSampler(9, samplerLibrary.linear.wrapClamp.get());

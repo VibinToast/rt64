@@ -63,6 +63,9 @@ namespace interop {
         float4 reflect;     // ray-traced reflections: x = on shiny surfaces (specular maps; 0 = off), y = on water (0 = off),
                             // z = the level camera's tan(half the vertical field of view), w = the last picture is there (1)
         float4 worldToView[4]; // the level camera's world to view space (rows, as viewToWorld), for finding a point in it
+        float4 hifi;        // High Fidelity: x = the sun's strength in linear light, y = the sky light's, z = how much of the
+                            // level's own colours stay as ambient, w = on (1)
+        float4 hifi2;       // x = the ray-traced scene's part for cut-out casters (-1 = none), y = its first index
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six
