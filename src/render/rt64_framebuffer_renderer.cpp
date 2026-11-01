@@ -91,6 +91,14 @@ std::atomic<int> rt64_jfg_debug_normal{ 0 };   // show the surface direction as 
 extern std::atomic<int> rt64_jfg_float_target; // rt64_render_target.cpp
 std::atomic<int> rt64_jfg_hifi{ 0 };
 std::atomic<float> rt64_jfg_hifi_sun{ 2.0f };
+std::atomic<float> rt64_jfg_hifi_grass[7] = { 1.0f, 1.0f, 0.03f, 1.0f, 1300.0f, 1.0f, 0.02f }; // on, density, on bare soil, height, reach, tint brightness, flowers
+std::mutex rt64_jfg_grass_mutex;
+std::unordered_set<uint64_t> rt64_jfg_grass_textures; // the textures grass grows on (the port reads them from a file)
+void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes) {
+    std::lock_guard<std::mutex> lock(rt64_jfg_grass_mutex);
+    rt64_jfg_grass_textures = std::unordered_set<uint64_t>(hashes.begin(), hashes.end());
+}
+
 std::atomic<float> rt64_jfg_hifi_sky_params[11] = { 1.0f, 0.07f, 7000.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f };
 std::atomic<int> rt64_jfg_hifi_sky_on{ 1 };
 std::atomic<float> rt64_jfg_hifi_clouds{ 0.45f };
@@ -377,6 +385,7 @@ namespace RT64 {
         jfgShadowRetiredFramebuffers.clear();
         jfgShadowIndices.clear();
         jfgShadowObjectIndices.clear(); // JFG PORT
+        hifiGrassData.clear();
         jfgShadowCutIndices.clear();
         jfgShadowCutTiles.clear();
         jfgFrame++;
@@ -566,6 +575,7 @@ namespace RT64 {
         descCommonSet->setBuffer(descCommonSet->jfgFrame, jfgFrameBuffer.get(), sizeof(interop::JfgFrame) * jfgFrameData.size(), RenderBufferStructuredView(sizeof(interop::JfgFrame)));
         descCommonSet->setBuffer(descCommonSet->jfgWorldNorm, outputBuffers->jfgWorldNormBuffer.buffer.get(), outputBuffers->jfgWorldNormBuffer.allocatedSize);
         descCommonSet->setBuffer(descCommonSet->jfgObjects, jfgObjectsBuffer.get(), sizeof(interop::JfgObjectLight) * jfgObjects.size(), RenderBufferStructuredView(sizeof(interop::JfgObjectLight)));
+        descCommonSet->setBuffer(descCommonSet->jfgGrass, hifiGrassBuffer.get(), sizeof(hlslpp::float4) * hifiGrassData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
         if (jfgShadowAtlas != nullptr) {
             descCommonSet->setTexture(descCommonSet->jfgShadowMap, jfgShadowAtlas.get(), RenderTextureLayout::DEPTH_READ, jfgShadowAtlasView.get());
         }
@@ -1351,7 +1361,32 @@ namespace RT64 {
             switchToGraphicsPipeline();
         };
         // Right before the HUD: save the clean picture, then fog (so bloom glows over the fogged scene), bloom, vignette.
+        // JFG PORT: High Fidelity's grass, over the finished world, tested against its depth.
+        auto submitHifiGrass = [&]() {
+            RenderPipeline *pipeline = (jfgRayFrame && (hifiGrassRayPipeline != nullptr)) ? hifiGrassRayPipeline : hifiGrassPipeline;
+            if ((pipeline == nullptr) || (hifiGrassCount == 0) || (ssaoNear <= 0.0f)) {
+                return;
+            }
+
+            interop::RasterParams grassParams = {};
+            const float aspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
+            memcpy(&grassParams.padding.x, &aspect, sizeof(float));
+            memcpy(&grassParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
+            grassParams.screenScale.x = ssaoNear;
+            grassParams.screenScale.y = ssaoFar;
+            worker->commandList->setPipeline(pipeline);
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
+            worker->commandList->setGraphicsPushConstants(0, &grassParams);
+            worker->commandList->drawInstanced(hifiGrassCount * 15, 1, 0, 0);
+            previousPipeline = nullptr;
+            previousScissor = RenderRect();
+            previousCallType = InstanceDrawCall::Type::Unknown;
+        };
         auto submitEffects = [&]() {
+            if (hifiScene) {
+                submitHifiGrass();
+            }
+
             if (jfgRayReflect) {
                 copyReflectPicture(); // JFG PORT
             }
@@ -2403,6 +2438,8 @@ namespace RT64 {
         bloomExtractPipeline = rasterShaderUber->bloomExtractPipeline.get();
         bloomBlurPipeline = rasterShaderUber->bloomBlurPipeline.get();
         bloomCompositePipeline = rasterShaderUber->bloomCompositePipeline.get();
+        hifiGrassPipeline = rasterShaderUber->hifiGrassPipeline.get();
+        hifiGrassRayPipeline = rasterShaderUber->hifiGrassRayPipeline.get();
         hifiSkyPipeline = rasterShaderUber->hifiSkyPipeline.get();
         hifiSkyCompositePipeline = rasterShaderUber->hifiSkyCompositePipeline.get();
         hifiMeasurePipeline = rasterShaderUber->hifiMeasurePipeline.get();
@@ -2593,6 +2630,144 @@ namespace RT64 {
                     jfgPairHasLevel = true;
                     if (call.shaderDesc.otherMode.zUpd()) {
                         jfgCallBounds(call, jfgZMin, jfgZMax);
+                    }
+                }
+            }
+        }
+
+        // JFG PORT: High Fidelity's grass: on the textures listed for it, facing up, near the camera. A grid in the world and a
+        // hash of each cell, so a blade stays put as the camera moves. Green ground (by its vertex colours) grows it thick, bare
+        // soil in rare dry clumps; near what walks or stands there (each object's position) it stays short.
+        if (jfgPairHasLevel && !jfgFrameData.empty() && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_grass[0].load(std::memory_order_relaxed) > 0.5f)) {
+            std::lock_guard<std::mutex> grassLock(rt64_jfg_grass_mutex);
+            const float density = rt64_jfg_hifi_grass[1].load(std::memory_order_relaxed);
+            const float dry = rt64_jfg_hifi_grass[2].load(std::memory_order_relaxed);
+            const float heightScale = rt64_jfg_hifi_grass[3].load(std::memory_order_relaxed);
+            const float reach = rt64_jfg_hifi_grass[4].load(std::memory_order_relaxed);
+            const float brightness = rt64_jfg_hifi_grass[5].load(std::memory_order_relaxed);
+            const float flowers = rt64_jfg_hifi_grass[6].load(std::memory_order_relaxed);
+            const float camX = float(jfgFrameData[0].camera.x), camZ = float(jfgFrameData[0].camera.z);
+            thread_local std::vector<hlslpp::float3> keepShort;
+            keepShort.clear();
+            for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (keepShort.size() < 96); pr++) {
+                const Projection &proj = fbPair.projections[pr];
+                for (uint32_t d = 0; (d < proj.gameCallCount) && (keepShort.size() < 96); d++) {
+                    const GameCall &call = proj.gameCalls[d];
+                    if (!call.callDesc.jfgLevel && call.shaderDesc.otherMode.zUpd() && (proj.type == Projection::Type::Perspective)) {
+                        const int64_t world = jfgCallWorld(call);
+                        if ((world >= 0) && (size_t(world) < drawData.worldTransforms.size())) {
+                            const hlslpp::float4x4 m = drawData.worldTransforms[size_t(world)];
+                            keepShort.emplace_back(float(m[3][0]), float(m[3][1]), float(m[3][2]));
+                        }
+                    }
+                }
+            }
+
+            const float Cell = 3.5f;
+            auto hashCell = [](int32_t x, int32_t z, uint32_t salt) {
+                uint32_t h = uint32_t(x) * 73856093U ^ uint32_t(z) * 19349663U ^ salt * 83492791U;
+                h ^= h >> 13; h *= 0x5bd1e995U; h ^= h >> 15;
+                return float(h & 0xFFFFFF) / 16777216.0f;
+            };
+            auto colorAt = [&](size_t v, int c) { return float(drawData.normColBytes[v * 4 + size_t(c)]) / 255.0f; };
+            for (uint32_t pr = 0; pr < fbPair.projectionCount; pr++) {
+                const Projection &proj = fbPair.projections[pr];
+                for (uint32_t d = 0; d < proj.gameCallCount; d++) {
+                    const GameCall &call = proj.gameCalls[d];
+                    if (!call.callDesc.jfgLevel || !call.shaderDesc.otherMode.zUpd() || (call.callDesc.tileCount == 0) || (call.callDesc.tileIndex >= drawData.callTiles.size())) {
+                        continue;
+                    }
+
+                    if (rt64_jfg_grass_textures.count(drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID) == 0) {
+                        continue;
+                    }
+
+                    const uint32_t first = call.meshDesc.faceIndicesStart;
+                    for (uint32_t t = 0; t < call.callDesc.triangleCount; t++) {
+                        if ((first + t * 3 + 2) >= drawData.faceIndices.size()) {
+                            break;
+                        }
+
+                        const size_t i0 = drawData.faceIndices[first + t * 3], i1 = drawData.faceIndices[first + t * 3 + 1], i2 = drawData.faceIndices[first + t * 3 + 2];
+                        const float *pos = drawData.posFloats.data();
+                        if ((i0 * 3 + 2 >= drawData.posFloats.size()) || (i1 * 3 + 2 >= drawData.posFloats.size()) || (i2 * 3 + 2 >= drawData.posFloats.size())) {
+                            continue;
+                        }
+
+                        const float ax = pos[i0 * 3], ay = pos[i0 * 3 + 1], az = pos[i0 * 3 + 2];
+                        const float e1x = pos[i1 * 3] - ax, e1y = pos[i1 * 3 + 1] - ay, e1z = pos[i1 * 3 + 2] - az;
+                        const float e2x = pos[i2 * 3] - ax, e2y = pos[i2 * 3 + 1] - ay, e2z = pos[i2 * 3 + 2] - az;
+                        const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+                        const float nLength = std::sqrt(nx * nx + ny * ny + nz * nz);
+                        const float det = e1x * e2z - e1z * e2x;
+                        if ((nLength < 1e-3f) || (std::fabs(ny) < 0.75f * nLength) || (std::fabs(det) < 1e-3f)) {
+                            continue; // walls and steep slopes grow none
+                        }
+
+                        const float minX = std::max(std::min({ ax, ax + e1x, ax + e2x }), camX - reach), maxX = std::min(std::max({ ax, ax + e1x, ax + e2x }), camX + reach);
+                        const float minZ = std::max(std::min({ az, az + e1z, az + e2z }), camZ - reach), maxZ = std::min(std::max({ az, az + e1z, az + e2z }), camZ + reach);
+                        for (int32_t cz = int32_t(std::floor(minZ / Cell)); cz <= int32_t(std::floor(maxZ / Cell)); cz++) {
+                            for (int32_t cx = int32_t(std::floor(minX / Cell)); cx <= int32_t(std::floor(maxX / Cell)); cx++) {
+                                const float px = (float(cx) + hashCell(cx, cz, 1)) * Cell, pz = (float(cz) + hashCell(cx, cz, 2)) * Cell;
+                                const float dist2 = (px - camX) * (px - camX) + (pz - camZ) * (pz - camZ);
+                                if (dist2 > reach * reach) {
+                                    continue;
+                                }
+
+                                const float rx = px - ax, rz = pz - az;
+                                const float u = (rx * e2z - rz * e2x) / det, v = (e1x * rz - e1z * rx) / det;
+                                if ((u < 0.0f) || (v < 0.0f) || (u + v > 1.0f)) {
+                                    continue;
+                                }
+
+                                // Fewer far off: whole cells drop out in a pattern, the same ones as the camera moves.
+                                const float dist = std::sqrt(dist2);
+                                const float nearShare = std::clamp(1.15f - dist / reach * 1.1f, 0.12f, 1.0f);
+                                const float w = 1.0f - u - v;
+                                const float r = colorAt(i0, 0) * w + colorAt(i1, 0) * u + colorAt(i2, 0) * v;
+                                const float g = colorAt(i0, 1) * w + colorAt(i1, 1) * u + colorAt(i2, 1) * v;
+                                const float b = colorAt(i0, 2) * w + colorAt(i1, 2) * u + colorAt(i2, 2) * v;
+                                const float green = std::clamp((g / std::max(r, 0.02f) - 1.0f) / 0.5f, 0.0f, 1.0f);
+                                // Clumps: a smooth variation over a few metres, so thick and thin patches show.
+                                const float clump = (hashCell(cx >> 3, cz >> 3, 3) + hashCell((cx + 4) >> 4, (cz + 4) >> 4, 4)) * 0.5f;
+                                const float wanted = (green * density * (0.55f + clump * 0.7f) + (1.0f - green) * dry * density * (clump > 0.6f ? 6.0f : 0.15f)) * nearShare;
+                                if (hashCell(cx, cz, 5) >= wanted) {
+                                    continue;
+                                }
+
+                                const float py = ay + (e1y * u + e2y * v);
+                                // Shorter towards the edge of the reach, down to nothing, so the grass melts into the ground's colour.
+                                float height = (green > 0.3f ? (11.0f + 15.0f * clump) : (5.0f + 6.0f * clump)) * (0.7f + 0.6f * hashCell(cx, cz, 6)) * heightScale * std::clamp((reach - dist) / (reach * 0.3f), 0.0f, 1.0f);
+                                for (const hlslpp::float3 &o : keepShort) {
+                                    const float ox = px - float(o.x), oz = pz - float(o.z);
+                                    const float od = std::sqrt(ox * ox + oz * oz);
+                                    height *= 0.35f + 0.65f * std::clamp((od - 25.0f) / 40.0f, 0.0f, 1.0f);
+                                }
+
+                                if (hifiGrassData.size() >= 800000) {
+                                    break;
+                                }
+
+                                const float vary = 0.8f + 0.4f * hashCell(cx, cz, 7);
+                                float cr = (0.10f + 0.12f * (1.0f - green)) * vary * brightness;
+                                float cg = (0.26f - 0.08f * (1.0f - green)) * vary * brightness;
+                                float cb = (0.05f) * vary * brightness;
+                                if (green <= 0.3f) {
+                                    cr = 0.34f * vary * brightness; cg = 0.25f * vary * brightness; cb = 0.09f * vary * brightness; // dry
+                                }
+                                else if (hashCell(cx, cz, 8) < flowers) {
+                                    const float kind = hashCell(cx, cz, 9); // small bright heads in a few colours
+                                    cr = (kind < 0.4f) ? 0.9f : ((kind < 0.7f) ? 0.85f : 0.55f);
+                                    cg = (kind < 0.4f) ? 0.85f : ((kind < 0.7f) ? 0.3f : 0.4f);
+                                    cb = (kind < 0.4f) ? 0.3f : ((kind < 0.7f) ? 0.35f : 0.9f);
+                                    height *= 1.25f;
+                                }
+
+                                hifiGrassData.emplace_back(px, py, pz, height);
+                                hifiGrassData.emplace_back(cr, cg, cb, hashCell(cx, cz, 10));
+                                (void)b;
+                            }
+                        }
                     }
                 }
             }
@@ -3277,6 +3452,12 @@ namespace RT64 {
             jfgShadowCutTiles.push_back(0);
         }
 
+        hifiGrassCount = uint32_t(hifiGrassData.size() / 2);
+        if (hifiGrassData.empty()) {
+            hifiGrassData.emplace_back(0.0f, 0.0f, 0.0f, 0.0f); // the upload needs one
+        }
+
+        shaderUploads.push_back({ hifiGrassData.data(), { 0, hifiGrassData.size() }, sizeof(hlslpp::float4), RenderBufferFlag::STORAGE, { }, &hifiGrassBuffer });
         shaderUploads.push_back({ jfgShadowCutTiles.data(), { 0, jfgShadowCutTiles.size() }, sizeof(uint32_t), RenderBufferFlag::STORAGE, { }, &jfgShadowCutTilesBuffer });
 
         shaderUploads.push_back({ jfgShadowIndices.data(), { 0, jfgShadowIndices.size() }, sizeof(uint32_t),

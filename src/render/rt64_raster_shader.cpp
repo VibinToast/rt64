@@ -28,6 +28,9 @@
 #include "shaders/SsaoPS.hlsl.spirv.h"
 #include "shaders/SsaoPSMS.hlsl.spirv.h"
 #include "shaders/FogPS.hlsl.spirv.h"
+#include "shaders/HifiGrassVS.hlsl.spirv.h"
+#include "shaders/HifiGrassPS.hlsl.spirv.h"
+#include "shaders/HifiGrassPSRQ.hlsl.spirv.h"
 #include "shaders/HifiSkyPS.hlsl.spirv.h"
 #include "shaders/FogPSMS.hlsl.spirv.h"
 #include "shaders/VignettePS.hlsl.spirv.h"
@@ -59,6 +62,9 @@
 #   include "shaders/SsaoPS.hlsl.dxil.h"
 #   include "shaders/SsaoPSMS.hlsl.dxil.h"
 #   include "shaders/FogPS.hlsl.dxil.h"
+#   include "shaders/HifiGrassVS.hlsl.dxil.h"
+#   include "shaders/HifiGrassPS.hlsl.dxil.h"
+#   include "shaders/HifiGrassPSRQ.hlsl.dxil.h"
 #   include "shaders/HifiSkyPS.hlsl.dxil.h"
 #   include "shaders/FogPSMS.hlsl.dxil.h"
 #   include "shaders/VignettePS.hlsl.dxil.h"
@@ -89,6 +95,8 @@
 #   include "shaders/SsaoPS.hlsl.metal.h"
 #   include "shaders/SsaoPSMS.hlsl.metal.h"
 #   include "shaders/FogPS.hlsl.metal.h"
+#   include "shaders/HifiGrassVS.hlsl.metal.h"
+#   include "shaders/HifiGrassPS.hlsl.metal.h"
 #   include "shaders/HifiSkyPS.hlsl.metal.h"
 #   include "shaders/FogPSMS.hlsl.metal.h"
 #   include "shaders/VignettePS.hlsl.metal.h"
@@ -715,6 +723,59 @@ namespace RT64 {
                 if (ssaoRayPixelShader != nullptr) {
                     ssaoDesc.pixelShader = ssaoRayPixelShader.get();
                     ssaoRayPipeline = device->createGraphicsPipeline(ssaoDesc);
+                }
+            }
+        }
+
+        // JFG PORT: High Fidelity's grass: into the picture, tested against the depth buffer, no vertex buffers.
+        {
+            std::unique_ptr<RenderShader> grassVS, grassPS, grassRayPS;
+            switch (shaderFormat) {
+#   ifdef _WIN32
+            case RenderShaderFormat::DXIL:
+            grassVS = device->createShader(HifiGrassVSBlobDXIL, std::size(HifiGrassVSBlobDXIL), "VSMain", shaderFormat);
+            grassPS = device->createShader(HifiGrassPSBlobDXIL, std::size(HifiGrassPSBlobDXIL), "PSMain", shaderFormat);
+            if (device->getCapabilities().rayQuery) {
+                grassRayPS = device->createShader(HifiGrassPSRQBlobDXIL, std::size(HifiGrassPSRQBlobDXIL), "PSMain", shaderFormat);
+            }
+                break;
+#   endif
+            case RenderShaderFormat::SPIRV:
+            grassVS = device->createShader(HifiGrassVSBlobSPIRV, std::size(HifiGrassVSBlobSPIRV), "VSMain", shaderFormat);
+            grassPS = device->createShader(HifiGrassPSBlobSPIRV, std::size(HifiGrassPSBlobSPIRV), "PSMain", shaderFormat);
+            if (device->getCapabilities().rayQuery) {
+                grassRayPS = device->createShader(HifiGrassPSRQBlobSPIRV, std::size(HifiGrassPSRQBlobSPIRV), "PSMain", shaderFormat);
+            }
+                break;
+#   ifdef __APPLE__
+            case RenderShaderFormat::METAL:
+            grassVS = device->createShader(HifiGrassVSBlobMSL, std::size(HifiGrassVSBlobMSL), "VSMain", shaderFormat);
+            grassPS = device->createShader(HifiGrassPSBlobMSL, std::size(HifiGrassPSBlobMSL), "PSMain", shaderFormat);
+                break;
+#   endif
+            default:
+                break;
+            }
+
+            if ((grassVS != nullptr) && (grassPS != nullptr)) {
+                RenderGraphicsPipelineDesc grassDesc;
+                grassDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+                grassDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                grassDesc.renderTargetCount = 1;
+                grassDesc.cullMode = RenderCullMode::NONE;
+                grassDesc.depthEnabled = true;
+                grassDesc.depthWriteEnabled = false;
+                grassDesc.depthFunction = RenderComparisonFunction::LESS_EQUAL;
+                grassDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+                grassDesc.multisampling = multisampling;
+                grassDesc.pipelineLayout = pipelineLayout.get();
+                grassDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+                grassDesc.vertexShader = grassVS.get();
+                grassDesc.pixelShader = grassPS.get();
+                hifiGrassPipeline = device->createGraphicsPipeline(grassDesc);
+                if (grassRayPS != nullptr) {
+                    grassDesc.pixelShader = grassRayPS.get();
+                    hifiGrassRayPipeline = device->createGraphicsPipeline(grassDesc);
                 }
             }
         }

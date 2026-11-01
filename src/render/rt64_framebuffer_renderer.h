@@ -97,6 +97,9 @@ namespace RT64 {
         std::vector<interop::JfgFrame> jfgFrameData; // one: camera, directional light, materials, shadow fade
         std::vector<interop::JfgObjectLight> jfgObjects; // by slot; never empty
         BufferPair jfgObjectsBuffer;
+        BufferPair hifiGrassBuffer; // High Fidelity's blades, two float4 each (HifiGrass.hlsl)
+        std::vector<hlslpp::float4> hifiGrassData;
+        uint32_t hifiGrassCount = 0;
         BufferPair jfgFrameBuffer;
         BufferPair frameParamsBuffer;
         RenderPipelineLayout *rendererPipelineLayout = nullptr;
@@ -105,6 +108,8 @@ namespace RT64 {
         RenderPipeline *postBlendDitherNoiseSubNegativePipeline = nullptr;
         RenderPipeline *ssaoPipeline = nullptr; // JFG PORT
         RenderPipeline *ssaoBlurPipeline = nullptr; // JFG PORT: bloom layout
+        RenderPipeline *hifiGrassPipeline = nullptr;
+        RenderPipeline *hifiGrassRayPipeline = nullptr;
         RenderPipeline *hifiSkyPipeline = nullptr;
         RenderPipeline *hifiSkyCompositePipeline = nullptr;
         RenderPipeline *hifiMeasurePipeline = nullptr; // JFG PORT: High Fidelity, bloom layout

@@ -160,6 +160,7 @@ namespace RT64 {
         uint32_t jfgScene;
         uint32_t jfgProbes;
         uint32_t jfgPicture;
+        uint32_t jfgGrass;
         uint32_t jfgSceneIndices;
         uint32_t jfgCutTiles;
         uint32_t jfgSceneTexcoords;
@@ -252,6 +253,7 @@ namespace RT64 {
             jfgCutTiles = raytracing ? builder.addByteAddressBuffer(78) : 0;
             jfgSceneTexcoords = raytracing ? builder.addByteAddressBuffer(79) : 0;
             jfgScenePositions = raytracing ? builder.addByteAddressBuffer(80) : 0;
+            jfgGrass = builder.addStructuredBuffer(81); // High Fidelity's blades (HifiGrass.hlsl)
             gLinearWrapWrapSampler = builder.addImmutableSampler(7, samplerLibrary.linear.wrapWrap.get());
             gLinearWrapMirrorSampler = builder.addImmutableSampler(8, samplerLibrary.linear.wrapMirror.get());
             gLinearWrapClampSampler = builder.addImmutableSampler(9, samplerLibrary.linear.wrapClamp.get());
