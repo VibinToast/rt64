@@ -3558,6 +3558,7 @@ namespace RT64 {
         descCommonSet->setBuffer(descCommonSet->jfgSceneIndices, indices, uint64_t(jfgShadowIndices.size()) * sizeof(uint32_t));
         descCommonSet->setBuffer(descCommonSet->jfgCutTiles, jfgShadowCutTilesBuffer.get(), uint64_t(jfgShadowCutTiles.size()) * sizeof(uint32_t));
         descCommonSet->setBuffer(descCommonSet->jfgSceneTexcoords, outputBuffers->genTexCoordBuffer.buffer.get(), outputBuffers->genTexCoordBuffer.allocatedSize);
+        descCommonSet->setBuffer(descCommonSet->jfgScenePositions, worldPos, outputBuffers->jfgWorldPosBuffer.allocatedSize);
 
         RenderBottomLevelASBuildInfo bottomInfo;
         device->setBottomLevelASBuildInfo(bottomInfo, meshes, meshCount, true, false);

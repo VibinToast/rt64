@@ -79,6 +79,7 @@ Texture2D<float4> jfgPicture : register(t76, space0);
 ByteAddressBuffer jfgSceneIndices : register(t77, space0);
 ByteAddressBuffer jfgCutTiles : register(t78, space0);
 ByteAddressBuffer jfgSceneTexcoords : register(t79, space0);
+ByteAddressBuffer jfgScenePositions : register(t80, space0);
 
 // Whether a cut-out triangle (leaves, fences) is solid where a ray crosses it: its replacement texture's alpha there.
 bool jfgCutSolid(uint primitive, float2 bary, JfgFrame f) {
@@ -178,6 +179,53 @@ float jfgRayLit(float3 p, float3 n, float3 target, float gap) {
     }
 
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.0f : 1.0f;
+}
+
+// High Fidelity: 1 when the sun reaches p along dir. The level's low-poly ground doesn't count as a caster: at a low sun
+// each gentle fold of it threw a hard, straight-edged shadow over its neighbours. So a level triangle that faces mostly
+// up is passed through (the ray goes on from there), unless it's far off: a real hill in the distance still casts.
+float jfgSunRayLit(float3 p, float3 n, float3 dir, float reach, JfgFrame f) {
+    const float3 side = (dot(n, dir) < 0.0f) ? -n : n;
+    RayDesc ray;
+    ray.Origin = p + side * 4.0f;
+    ray.Direction = dir;
+    ray.TMin = 0.5f;
+    ray.TMax = reach;
+    for (uint attempt = 0; attempt < 4; attempt++) {
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+        query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
+        while (query.Proceed()) {
+            if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                if ((int(query.CandidateGeometryIndex()) != int(f.hifi2.x)) ||
+                    jfgCutSolid(query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), f)) {
+                    query.CommitNonOpaqueTriangleHit();
+                }
+            }
+        }
+
+        if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+            return 1.0f;
+        }
+
+        // Geometry 0 is the level when it has one (only the level's triangles are opaque there).
+        if ((query.CommittedGeometryIndex() != 0) || (query.CommittedRayT() > 900.0f)) {
+            return 0.0f;
+        }
+
+        const uint first = query.CommittedPrimitiveIndex() * 3;
+        const float3 a = asfloat(jfgScenePositions.Load3(jfgSceneIndices.Load(first * 4) * 16));
+        const float3 b = asfloat(jfgScenePositions.Load3(jfgSceneIndices.Load((first + 1) * 4) * 16));
+        const float3 c = asfloat(jfgScenePositions.Load3(jfgSceneIndices.Load((first + 2) * 4) * 16));
+        const float3 faceNormal = cross(b - a, c - a);
+        const float faceLength = length(faceNormal);
+        if ((faceLength < 1e-4f) || (abs(faceNormal.y) / faceLength < 0.65f)) {
+            return 0.0f; // a wall or a steep rock: a real caster
+        }
+
+        ray.TMin = query.CommittedRayT() + 1.0f;
+    }
+
+    return 1.0f;
 }
 
 // How much a ray-traced shadow counts for light reaching p's surface (n) from target: fading out as the light comes in
@@ -326,6 +374,21 @@ float jfgSunVisibility(float3 p, float3 n, float darkness) {
         // High Fidelity: only what's near casts sun shadows: some levels have stray polygons far above them, which shade all
         // of the ground (over 3000 units away at level 47).
         const float sunReach = (f.hifi.w > 0.5f) ? min(2.0f * f.extra.y, 2500.0f) : (2.0f * f.extra.y);
+        if (f.hifi.w > 0.5f) {
+            // Four rays over the sun's disc in a fixed pattern, for an even soft edge without grain.
+            const float3 helper = (abs(f.sunDir.y) < 0.99f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+            const float3 right = normalize(cross(helper, f.sunDir.xyz));
+            const float3 up = cross(f.sunDir.xyz, right);
+            const float spread = tan(f.rays.y);
+            float sunLit = 0.0f;
+            for (uint i = 0; i < 4; i++) {
+                const float angle = 0.7853982f + float(i) * 1.5707963f;
+                sunLit += jfgSunRayLit(p, n, normalize(f.sunDir.xyz + (right * cos(angle) + up * sin(angle)) * spread), sunReach, f);
+            }
+
+            return 1.0f - darkness * (1.0f - sunLit * 0.25f);
+        }
+
         const float3 sunTarget = p + f.sunDir.xyz * sunReach;
         return 1.0f - darkness * jfgRayGraze(p, n, sunTarget) * (1.0f - jfgRaySoft(p, n, sunTarget, 0.0f, sunReach * tan(f.rays.y)));
     }
