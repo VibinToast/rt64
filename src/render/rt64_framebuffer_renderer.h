@@ -112,6 +112,7 @@ namespace RT64 {
         RenderPipeline *hifiGrassRayPipeline = nullptr;
         RenderPipeline *hifiSkyPipeline = nullptr;
         RenderPipeline *hifiSkyCompositePipeline = nullptr;
+        RenderPipeline *hifiWaterDepthPipeline = nullptr;
         RenderPipeline *hifiMeasurePipeline = nullptr; // JFG PORT: High Fidelity, bloom layout
         RenderPipeline *hifiExposePipeline = nullptr;
         RenderPipeline *hifiTonemapPipeline = nullptr;
@@ -161,6 +162,10 @@ namespace RT64 {
         std::unique_ptr<RenderTexture> jfgReflectPicture; // the last frame's 3D picture for ray-traced reflections (t76)
         uint32_t jfgReflectWidth = 0, jfgReflectHeight = 0;
         RenderFormat jfgReflectFormat = RenderFormat::UNKNOWN;
+        std::unique_ptr<RenderTexture> hifiWaterPicture; // the scene under High Fidelity's water, its depth in alpha (t82)
+        std::unique_ptr<RenderFramebuffer> hifiWaterFramebuffer;
+        std::vector<std::unique_ptr<RenderFramebuffer>> hifiWaterFramebufferRetired;
+        uint32_t hifiWaterWidth = 0, hifiWaterHeight = 0;
         std::unique_ptr<RenderBuffer> jfgBottomBuffer, jfgBottomScratch, jfgTopBuffer, jfgTopScratch, jfgInstancesBuffer;
         uint64_t jfgBottomCapacity = 0, jfgBottomScratchCapacity = 0, jfgTopCapacity = 0, jfgTopScratchCapacity = 0;
         std::unique_ptr<RenderAccelerationStructure> jfgBottomAS, jfgTopAS;

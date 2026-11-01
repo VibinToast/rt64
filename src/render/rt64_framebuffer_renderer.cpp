@@ -101,6 +101,8 @@ void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std:
     rt64_jfg_grass_thick = std::unordered_set<uint64_t>(alwaysThick.begin(), alwaysThick.end());
 }
 
+// High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints.
+std::atomic<float> rt64_jfg_hifi_water[13] = { 1.0f, 1.0f, 1.0f, 400.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_sky_params[11] = { 1.0f, 0.07f, 7000.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f };
 std::atomic<int> rt64_jfg_hifi_sky_on{ 1 };
 std::atomic<float> rt64_jfg_hifi_clouds{ 0.45f };
@@ -382,6 +384,7 @@ namespace RT64 {
         bloomDescriptorSets.clear(); // JFG PORT: the previous workload has finished on the GPU by now
         bloomBuffersRetired.clear();
         bloomSnapshotRetired.clear();
+        hifiWaterFramebufferRetired.clear();
         jfgShadowRetired.clear(); // JFG PORT
         jfgShadowRetiredViews.clear();
         jfgShadowRetiredFramebuffers.clear();
@@ -816,6 +819,7 @@ namespace RT64 {
             (hifiMeasurePipeline != nullptr) && (hifiExposePipeline != nullptr) && (hifiTonemapPipeline != nullptr) && (bloomCompositePipeline != nullptr) &&
             targetsPresent && (fbStorage->colorWriteDepthRead != nullptr) && !jfgPausedAny;
         bool hifiScene = false; // JFG PORT: the game's picture during play, in linear light up to the HUD
+        const bool hifiWaterWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f);
         const uint32_t SsaoMinDepthWrites = 12;
         const uint32_t sceneDrawCount = uint32_t(rasterScene.instanceIndices.size());
         uint32_t ssaoPosition = UINT32_MAX;
@@ -882,7 +886,7 @@ namespace RT64 {
                 worldScene = false;
             }
             if (depthWrites >= SsaoMinDepthWrites) {
-                ssaoPosition = ssaoOn ? (lastWritePosition + 1) : UINT32_MAX;
+                ssaoPosition = (ssaoOn || hifiWaterWanted) ? (lastWritePosition + 1) : UINT32_MAX; // JFG PORT: water's copy of the scene goes there too
                 const bool fullHeight = uint64_t(std::max(sceneBottom - sceneTop, 0)) * 10ULL >= uint64_t(fbStorage->colorTarget->height) * 9ULL;
                 // The level's own fog shows when its scenery blends with the fog colour and the fog lies within the far plane.
                 const bool gameFog = (fogBlendWrites > 0) && (rt64_jfg_fog_blocked.load(std::memory_order_relaxed) != 0);
@@ -1181,6 +1185,69 @@ namespace RT64 {
             worker->commandList->drawInstanced(3, 1, 0, 0);
 
             // Restore everything the scene's draws expect.
+            switchToGraphicsPipeline();
+        };
+        // JFG PORT: High Fidelity's water sees the scene as it is here, every solid thing drawn and nothing see-through yet:
+        // copied (resolved when multisampled) into a texture of its own, with each pixel's distance in its alpha.
+        auto submitHifiWaterPicture = [&]() {
+            RenderTarget *colorTarget = fbStorage->colorTarget;
+            const uint32_t width = colorTarget->width;
+            const uint32_t height = colorTarget->height;
+            if ((ssaoNear <= 0.0f) || (colorTarget->format != RenderTarget::colorBufferFormat(shaderLibrary->usesHDR))) {
+                return;
+            }
+
+            if ((hifiWaterPicture == nullptr) || (hifiWaterWidth != width) || (hifiWaterHeight != height)) {
+                if (hifiWaterPicture != nullptr) {
+                    hifiWaterFramebufferRetired.emplace_back(std::move(hifiWaterFramebuffer));
+                    bloomSnapshotRetired.emplace_back(std::move(hifiWaterPicture));
+                }
+
+                RenderClearValue clear = RenderClearValue::Color(RenderColor(), colorTarget->format);
+                hifiWaterPicture = worker->device->createTexture(RenderTextureDesc::ColorTarget(width, height, colorTarget->format, RenderMultisampling(), &clear));
+                if (hifiWaterPicture == nullptr) {
+                    return;
+                }
+
+                hifiWaterPicture->setName("JFG Water Picture");
+                const RenderTexture *colorTexture = hifiWaterPicture.get();
+                hifiWaterFramebuffer = worker->device->createFramebuffer(RenderFramebufferDesc(&colorTexture, 1));
+                hifiWaterWidth = width;
+                hifiWaterHeight = height;
+                descCommonSet->setTexture(descCommonSet->jfgWaterPicture, hifiWaterPicture.get(), RenderTextureLayout::SHADER_READ);
+            }
+
+            switchToDepthRead();
+            if (colorTarget->multisampling.sampleCount > 1) {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::RESOLVE_SOURCE),
+                    RenderTextureBarrier(hifiWaterPicture.get(), RenderTextureLayout::RESOLVE_DEST)
+                });
+                worker->commandList->resolveTexture(hifiWaterPicture.get(), colorTarget->texture.get());
+            }
+            else {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COPY_SOURCE),
+                    RenderTextureBarrier(hifiWaterPicture.get(), RenderTextureLayout::COPY_DEST)
+                });
+                worker->commandList->copyTexture(hifiWaterPicture.get(), colorTarget->texture.get());
+            }
+
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiWaterPicture.get(), RenderTextureLayout::COLOR_WRITE));
+            worker->commandList->setFramebuffer(hifiWaterFramebuffer.get());
+            worker->commandList->setPipeline(hifiWaterDepthPipeline);
+            worker->commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height)));
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(width), int32_t(height)));
+            interop::RasterParams waterParams = {};
+            waterParams.screenScale.x = ssaoNear;
+            waterParams.screenScale.y = ssaoFar;
+            worker->commandList->setGraphicsPushConstants(0, &waterParams);
+            worker->commandList->drawInstanced(3, 1, 0, 0);
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
+                RenderTextureBarrier(hifiWaterPicture.get(), RenderTextureLayout::SHADER_READ),
+                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COLOR_WRITE)
+            });
+            worker->commandList->setFramebuffer(fbStorage->colorWriteDepthRead.get());
             switchToGraphicsPipeline();
         };
         // JFG PORT: full-screen passes in the scene's own pipeline layout (see FogPS.hlsl / VignettePS.hlsl).
@@ -1494,7 +1561,14 @@ namespace RT64 {
         bool hifiLinear = hifiScene; // JFG PORT: up to the tone map; the HUD after it draws as it always did
         for (uint32_t i : drawOrder) {
             if (i == SsaoMarker) {
-                submitSsao();
+                if (ssaoOn) {
+                    submitSsao();
+                }
+
+                if (hifiScene && hifiWaterWanted) {
+                    submitHifiWaterPicture();
+                }
+
                 continue;
             }
             else if (i == EffectsMarker) {
@@ -2446,6 +2520,7 @@ namespace RT64 {
         hifiGrassRayPipeline = rasterShaderUber->hifiGrassRayPipeline.get();
         hifiSkyPipeline = rasterShaderUber->hifiSkyPipeline.get();
         hifiSkyCompositePipeline = rasterShaderUber->hifiSkyCompositePipeline.get();
+        hifiWaterDepthPipeline = rasterShaderUber->hifiWaterDepthPipeline.get();
         hifiMeasurePipeline = rasterShaderUber->hifiMeasurePipeline.get();
         hifiExposePipeline = rasterShaderUber->hifiExposePipeline.get();
         hifiTonemapPipeline = rasterShaderUber->hifiTonemapPipeline.get();
@@ -3380,6 +3455,11 @@ namespace RT64 {
         frame.hifi8 = { hifiSkyParam(8), hifiSkyParam(9), hifiSkyParam(10), 0.0f };
         frame.hifi4 = { hifiTime, hifiCoverage, rt64_jfg_hifi_cloud_thickness.load(std::memory_order_relaxed), rt64_jfg_hifi_wind.load(std::memory_order_relaxed) };
         frame.hifi5 = { std::cos(hifiWindDir), std::sin(hifiWindDir), hifiSkyOn ? 1.0f : 0.0f, rt64_jfg_hifi_cloud_shadows.load(std::memory_order_relaxed) };
+        auto hifiWaterParam = [](int i) { return rt64_jfg_hifi_water[i].load(std::memory_order_relaxed); };
+        frame.hifi9 = { 0.0f, hifiWaterParam(1), hifiWaterParam(2), hifiWaterParam(3) }; // x in endFramebuffers
+        frame.hifi10 = { hifiWaterParam(4), hifiWaterParam(5), hifiWaterParam(6), hifiWaterParam(7) };
+        frame.hifi11 = { hifiWaterParam(8), hifiWaterParam(9), hifiWaterParam(10), hifiWaterParam(11) };
+        frame.hifi12 = { hifiWaterParam(12), 0.0f, 0.0f, 0.0f };
         if (hifiSkyOn) {
             // The sky light takes its colour from this sky: blue by day, grey under cloud, dim as the sun goes down.
             const float day = std::clamp((float(sunDir.y) + 0.1f) / 0.4f, 0.05f, 1.0f);
@@ -3432,9 +3512,11 @@ namespace RT64 {
             // Ray-traced reflections find where a point is in the last frame's picture with the same camera.
             jfgFrameData[0].reflect.z = jfgViewTanHalfFovY;
             jfgFrameData[0].reflect.w = ((jfgReflectPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
+            jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
         }
         else {
             jfgFrameData[0].reflect.w = 0.0f;
+            jfgFrameData[0].hifi9.x = 0.0f;
         }
 
         jfgViewDrawData = nullptr;

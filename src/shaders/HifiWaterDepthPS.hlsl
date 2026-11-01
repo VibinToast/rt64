@@ -1,0 +1,30 @@
+//
+// RT64 - JFG PORT: High Fidelity's water reads what is under it from a copy of the scene (FramebufferRenderer
+// submitHifiWaterPicture). This pass writes each pixel's distance along the view direction into that copy's alpha;
+// RasterPS's jfgHifiWater uses it for refraction, colour by depth and foam, and for its screen-space reflections.
+//
+// Parameters (RasterParams): screenScale.xy = near, far.
+//
+
+#include "shared/rt64_raster_params.h"
+
+[[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
+
+#if defined(MULTISAMPLING)
+Texture2DMS<float> gBackgroundDepth : register(t2, space3);
+float loadDepth(int2 p) {
+    return gBackgroundDepth.Load(p, 0);
+}
+#else
+Texture2D<float> gBackgroundDepth : register(t2, space3);
+float loadDepth(int2 p) {
+    return gBackgroundDepth.Load(int3(p, 0));
+}
+#endif
+
+float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
+    const float n = gConstants.screenScale.x;
+    const float f = gConstants.screenScale.y;
+    const float ndcZ = loadDepth(int2(pos.xy)) * 2.0f - 1.0f;
+    return float4(0.0f, 0.0f, 0.0f, (2.0f * n * f) / ((f + n) - ndcZ * (f - n)));
+}

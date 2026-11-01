@@ -32,6 +32,8 @@
 #include "shaders/HifiGrassPS.hlsl.spirv.h"
 #include "shaders/HifiGrassPSRQ.hlsl.spirv.h"
 #include "shaders/HifiSkyPS.hlsl.spirv.h"
+#include "shaders/HifiWaterDepthPS.hlsl.spirv.h"
+#include "shaders/HifiWaterDepthPSMS.hlsl.spirv.h"
 #include "shaders/FogPSMS.hlsl.spirv.h"
 #include "shaders/VignettePS.hlsl.spirv.h"
 #include "shaders/BloomExtractPS.hlsl.spirv.h"
@@ -66,6 +68,8 @@
 #   include "shaders/HifiGrassPS.hlsl.dxil.h"
 #   include "shaders/HifiGrassPSRQ.hlsl.dxil.h"
 #   include "shaders/HifiSkyPS.hlsl.dxil.h"
+#   include "shaders/HifiWaterDepthPS.hlsl.dxil.h"
+#   include "shaders/HifiWaterDepthPSMS.hlsl.dxil.h"
 #   include "shaders/FogPSMS.hlsl.dxil.h"
 #   include "shaders/VignettePS.hlsl.dxil.h"
 #   include "shaders/BloomExtractPS.hlsl.dxil.h"
@@ -98,6 +102,8 @@
 #   include "shaders/HifiGrassVS.hlsl.metal.h"
 #   include "shaders/HifiGrassPS.hlsl.metal.h"
 #   include "shaders/HifiSkyPS.hlsl.metal.h"
+#   include "shaders/HifiWaterDepthPS.hlsl.metal.h"
+#   include "shaders/HifiWaterDepthPSMS.hlsl.metal.h"
 #   include "shaders/FogPSMS.hlsl.metal.h"
 #   include "shaders/VignettePS.hlsl.metal.h"
 #   include "shaders/BloomExtractPS.hlsl.metal.h"
@@ -704,6 +710,36 @@ namespace RT64 {
                 RenderGraphicsPipelineDesc skyDesc = ssaoDesc;
                 skyDesc.pixelShader = hifiSkyShader.get();
                 hifiSkyPipeline = device->createGraphicsPipeline(skyDesc);
+            }
+
+            // JFG PORT: the distance of each pixel into the alpha of the scene's copy under High Fidelity's water (HifiWaterDepthPS.hlsl).
+            std::unique_ptr<RenderShader> hifiWaterDepthShader;
+#   ifdef _WIN32
+            if (shaderFormat == RenderShaderFormat::DXIL) {
+                hifiWaterDepthShader = useMSAA ? device->createShader(HifiWaterDepthPSMSBlobDXIL, std::size(HifiWaterDepthPSMSBlobDXIL), "PSMain", shaderFormat) : device->createShader(HifiWaterDepthPSBlobDXIL, std::size(HifiWaterDepthPSBlobDXIL), "PSMain", shaderFormat);
+            }
+#   endif
+            if (shaderFormat == RenderShaderFormat::SPIRV) {
+                hifiWaterDepthShader = useMSAA ? device->createShader(HifiWaterDepthPSMSBlobSPIRV, std::size(HifiWaterDepthPSMSBlobSPIRV), "PSMain", shaderFormat) : device->createShader(HifiWaterDepthPSBlobSPIRV, std::size(HifiWaterDepthPSBlobSPIRV), "PSMain", shaderFormat);
+            }
+#   ifdef __APPLE__
+            if (shaderFormat == RenderShaderFormat::METAL) {
+                hifiWaterDepthShader = useMSAA ? device->createShader(HifiWaterDepthPSMSBlobMSL, std::size(HifiWaterDepthPSMSBlobMSL), "PSMain", shaderFormat) : device->createShader(HifiWaterDepthPSBlobMSL, std::size(HifiWaterDepthPSBlobMSL), "PSMain", shaderFormat);
+            }
+#   endif
+            if (hifiWaterDepthShader != nullptr) {
+                RenderGraphicsPipelineDesc waterDesc = ssaoDesc;
+                waterDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                waterDesc.pixelShader = hifiWaterDepthShader.get();
+                RenderBlendDesc &waterBlend = waterDesc.renderTargetBlend[0];
+                waterBlend.blendEnabled = true;
+                waterBlend.srcBlend = RenderBlend::ZERO; // the copy's colours stay
+                waterBlend.dstBlend = RenderBlend::ONE;
+                waterBlend.blendOp = RenderBlendOperation::ADD;
+                waterBlend.srcBlendAlpha = RenderBlend::ONE;
+                waterBlend.dstBlendAlpha = RenderBlend::ZERO;
+                waterBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                hifiWaterDepthPipeline = device->createGraphicsPipeline(waterDesc);
             }
 
             // JFG PORT: the same pass with ray-traced occlusion (SsaoPS with JFG_RAY_QUERY).

@@ -73,6 +73,10 @@ namespace interop {
         float4 hifi3;       // x = how much of the surface detail stays (0-1), y = parallax depth (world units), z = how much the
                             // material maps' occlusion counts (0-1), w = how much of the shine stays (0-2)
         float4 hifi2;       // x = the ray-traced scene's part for cut-out casters (-1 = none), y = its first index
+        float4 hifi9;       // water: x = on (1, the scene's copy is there), y = ripples, z = their speed, w = clarity (world units)
+        float4 hifi10;      // rgb = deep water's colour, w = how much the game's own water colour counts (0-1)
+        float4 hifi11;      // x = refraction, y = reflections, z = foam, w = caustics
+        float4 hifi12;      // x = sun glints
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

@@ -550,6 +550,8 @@ build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders
 build_pixel_shader(  rt64 "src/shaders/SsaoPS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/SsaoPS.hlsl" "src/shaders/SsaoPSMS.hlsl" "-D MULTISAMPLING")
 build_pixel_shader(  rt64 "src/shaders/HifiSkyPS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/HifiWaterDepthPS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/HifiWaterDepthPS.hlsl" "src/shaders/HifiWaterDepthPSMS.hlsl" "-D MULTISAMPLING")
 build_pixel_shader(  rt64 "src/shaders/HifiGrass.hlsl" "src/shaders/HifiGrassPS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/FogPS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/FogPS.hlsl" "src/shaders/FogPSMS.hlsl" "-D MULTISAMPLING")
