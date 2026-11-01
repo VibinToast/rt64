@@ -1368,6 +1368,7 @@ namespace RT64 {
                 return;
             }
 
+            switchToDepthWrite();
             interop::RasterParams grassParams = {};
             const float aspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
             memcpy(&grassParams.padding.x, &aspect, sizeof(float));
@@ -1378,6 +1379,7 @@ namespace RT64 {
             worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
             worker->commandList->setGraphicsPushConstants(0, &grassParams);
             worker->commandList->drawInstanced(hifiGrassCount * 15, 1, 0, 0);
+            switchToDepthRead();
             previousPipeline = nullptr;
             previousScissor = RenderRect();
             previousCallType = InstanceDrawCall::Type::Unknown;

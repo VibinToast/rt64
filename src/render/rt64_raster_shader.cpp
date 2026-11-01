@@ -764,7 +764,7 @@ namespace RT64 {
                 grassDesc.renderTargetCount = 1;
                 grassDesc.cullMode = RenderCullMode::NONE;
                 grassDesc.depthEnabled = true;
-                grassDesc.depthWriteEnabled = false;
+                grassDesc.depthWriteEnabled = true; // or the blades paint over each other in the order of the grid
                 grassDesc.depthFunction = RenderComparisonFunction::LESS_EQUAL;
                 grassDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
                 grassDesc.multisampling = multisampling;
