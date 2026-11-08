@@ -34,6 +34,9 @@
 #include "shaders/HifiFirePS.hlsl.spirv.h"
 #include "shaders/HifiAirVS.hlsl.spirv.h"
 #include "shaders/HifiAirPS.hlsl.spirv.h"
+#include "shaders/HifiRainVS.hlsl.spirv.h"
+#include "shaders/HifiRainPS.hlsl.spirv.h"
+#include "shaders/HifiRainPSRQ.hlsl.spirv.h"
 #include "shaders/HifiGrassPSRQ.hlsl.spirv.h"
 #include "shaders/HifiSkyPS.hlsl.spirv.h"
 #include "shaders/HifiWaterDepthPS.hlsl.spirv.h"
@@ -74,6 +77,9 @@
 #   include "shaders/HifiFirePS.hlsl.dxil.h"
 #   include "shaders/HifiAirVS.hlsl.dxil.h"
 #   include "shaders/HifiAirPS.hlsl.dxil.h"
+#   include "shaders/HifiRainVS.hlsl.dxil.h"
+#   include "shaders/HifiRainPS.hlsl.dxil.h"
+#   include "shaders/HifiRainPSRQ.hlsl.dxil.h"
 #   include "shaders/HifiGrassPSRQ.hlsl.dxil.h"
 #   include "shaders/HifiSkyPS.hlsl.dxil.h"
 #   include "shaders/HifiWaterDepthPS.hlsl.dxil.h"
@@ -113,6 +119,8 @@
 #   include "shaders/HifiFirePS.hlsl.metal.h"
 #   include "shaders/HifiAirVS.hlsl.metal.h"
 #   include "shaders/HifiAirPS.hlsl.metal.h"
+#   include "shaders/HifiRainVS.hlsl.metal.h"
+#   include "shaders/HifiRainPS.hlsl.metal.h"
 #   include "shaders/HifiSkyPS.hlsl.metal.h"
 #   include "shaders/HifiWaterDepthPS.hlsl.metal.h"
 #   include "shaders/HifiWaterDepthPSMS.hlsl.metal.h"
@@ -926,6 +934,66 @@ namespace RT64 {
                 airDesc.vertexShader = airVS.get();
                 airDesc.pixelShader = airPS.get();
                 hifiAirPipeline = device->createGraphicsPipeline(airDesc);
+            }
+        }
+
+        // JFG PORT: High Fidelity's rain: added on (alpha 0 with ONE, INV_SRC_ALPHA), tested against the depth without writing it.
+        {
+            std::unique_ptr<RenderShader> rainVS, rainPS, rainRayPS;
+            switch (shaderFormat) {
+#   ifdef _WIN32
+            case RenderShaderFormat::DXIL:
+                rainVS = device->createShader(HifiRainVSBlobDXIL, std::size(HifiRainVSBlobDXIL), "VSMain", shaderFormat);
+                rainPS = device->createShader(HifiRainPSBlobDXIL, std::size(HifiRainPSBlobDXIL), "PSMain", shaderFormat);
+                if (device->getCapabilities().rayQuery) {
+                    rainRayPS = device->createShader(HifiRainPSRQBlobDXIL, std::size(HifiRainPSRQBlobDXIL), "PSMain", shaderFormat);
+                }
+                break;
+#   endif
+            case RenderShaderFormat::SPIRV:
+                rainVS = device->createShader(HifiRainVSBlobSPIRV, std::size(HifiRainVSBlobSPIRV), "VSMain", shaderFormat);
+                rainPS = device->createShader(HifiRainPSBlobSPIRV, std::size(HifiRainPSBlobSPIRV), "PSMain", shaderFormat);
+                if (device->getCapabilities().rayQuery) {
+                    rainRayPS = device->createShader(HifiRainPSRQBlobSPIRV, std::size(HifiRainPSRQBlobSPIRV), "PSMain", shaderFormat);
+                }
+                break;
+#   ifdef __APPLE__
+            case RenderShaderFormat::METAL:
+                rainVS = device->createShader(HifiRainVSBlobMSL, std::size(HifiRainVSBlobMSL), "VSMain", shaderFormat);
+                rainPS = device->createShader(HifiRainPSBlobMSL, std::size(HifiRainPSBlobMSL), "PSMain", shaderFormat);
+                break;
+#   endif
+            default:
+                break;
+            }
+
+            if ((rainVS != nullptr) && (rainPS != nullptr)) {
+                RenderGraphicsPipelineDesc rainDesc;
+                RenderBlendDesc &rainBlend = rainDesc.renderTargetBlend[0];
+                rainBlend.blendEnabled = true;
+                rainBlend.srcBlend = RenderBlend::ONE;
+                rainBlend.dstBlend = RenderBlend::INV_SRC_ALPHA;
+                rainBlend.blendOp = RenderBlendOperation::ADD;
+                rainBlend.srcBlendAlpha = RenderBlend::ZERO;
+                rainBlend.dstBlendAlpha = RenderBlend::ONE;
+                rainBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                rainDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                rainDesc.renderTargetCount = 1;
+                rainDesc.cullMode = RenderCullMode::NONE;
+                rainDesc.depthEnabled = true;
+                rainDesc.depthWriteEnabled = false;
+                rainDesc.depthFunction = RenderComparisonFunction::LESS_EQUAL;
+                rainDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+                rainDesc.multisampling = multisampling;
+                rainDesc.pipelineLayout = pipelineLayout.get();
+                rainDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+                rainDesc.vertexShader = rainVS.get();
+                rainDesc.pixelShader = rainPS.get();
+                hifiRainPipeline = device->createGraphicsPipeline(rainDesc);
+                if (rainRayPS != nullptr) {
+                    rainDesc.pixelShader = rainRayPS.get();
+                    hifiRainRayPipeline = device->createGraphicsPipeline(rainDesc);
+                }
             }
         }
 

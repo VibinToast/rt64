@@ -87,6 +87,9 @@ namespace interop {
         float4 hifi16;      // rgb = the air's own colour (linear, from the level's fog), w = how bright the sun's shafts are
         float4 hifi17;      // x = how much the light leans forward (Henyey-Greenstein g), y = the fog grid's far distance (units),
                             // z = dust in the shafts, w = the game's own fog off (1)
+        float4 hifi19;      // weather (HifiRain.hlsl, RasterPS): x = rain (0-1, 0 = none), y = how wet things are (0-1, times the
+                            // Wetness setting), z = the lightning flash now (0-1), w = storm (0-1)
+        float4 hifi20;      // xy = the rain's drift (world units a second, x and z), z = the Rain setting, w = the Puddles setting
         float4 hifi18;      // x = the level's fog start, y = its end (world units, 0 = none), z = JFG_HIFI_AIR_DEBUG, w = the
                             // fog grid is there (1)
     };

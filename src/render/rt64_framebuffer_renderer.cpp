@@ -108,6 +108,9 @@ std::atomic<float> rt64_jfg_hifi_water[13] = { 1.0f, 1.0f, 1.0f, 400.0f, 0.08f, 
 // found (flickering warm lights): x, y, z, brightness against average.
 // High Fidelity's air: on, amount, how fast it thins with height (units), sun shafts, forward lean (g), the fog grid's reach
 // (units), dust. And the level's own fog, read from its draws: start, end (world units), colour (0-1), found (1).
+// High Fidelity's weather (the port's jfg_frame_lights): on, rain (0-1), drift x and z (units a second), wetness (0-1), lightning
+// flash (0-1), storm (0-1), and the Rain, Wetness and Puddles settings.
+std::atomic<float> rt64_jfg_hifi_rain[10] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_air[7] = { 1.0f, 1.0f, 350.0f, 1.0f, 0.55f, 4000.0f, 0.3f };
 std::atomic<float> rt64_jfg_level_fog[6] = { 0.0f, 0.0f, 0.6f, 0.65f, 0.7f, 0.0f };
 std::atomic<float> rt64_jfg_hifi_air_ground{ 0.0f };
@@ -846,7 +849,10 @@ namespace RT64 {
         // ... and for the air, whose fog grid needs each pixel's distance.
         const bool hifiAirWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (hifiAirPipeline != nullptr) && (hifiAirBuffer != nullptr) &&
             (rt64_jfg_hifi_air[0].load(std::memory_order_relaxed) > 0.5f);
-        const bool hifiPictureWanted = hifiWaterWanted || hifiFireWanted || hifiAirWanted;
+        // ... and for the rain's splashes.
+        const bool hifiRainWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (hifiRainPipeline != nullptr) &&
+            (rt64_jfg_hifi_rain[0].load(std::memory_order_relaxed) > 0.5f) && (rt64_jfg_hifi_rain[1].load(std::memory_order_relaxed) > 0.001f);
+        const bool hifiPictureWanted = hifiWaterWanted || hifiFireWanted || hifiAirWanted || hifiRainWanted;
         const uint32_t SsaoMinDepthWrites = 12;
         const uint32_t sceneDrawCount = uint32_t(rasterScene.instanceIndices.size());
         uint32_t ssaoPosition = UINT32_MAX;
@@ -1532,10 +1538,32 @@ namespace RT64 {
             previousScissor = RenderRect();
             previousCallType = InstanceDrawCall::Type::Unknown;
         };
+        // JFG PORT: High Fidelity's rain (HifiRain.hlsl): drops around the camera and splashes where they land.
+        auto submitHifiRain = [&]() {
+            RenderPipeline *pipeline = (jfgRayFrame && (hifiRainRayPipeline != nullptr)) ? hifiRainRayPipeline : hifiRainPipeline;
+            if (!hifiRainWanted || (pipeline == nullptr) || (ssaoNear <= 0.0f)) {
+                return;
+            }
+
+            interop::RasterParams rainParams = {};
+            const float aspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
+            memcpy(&rainParams.padding.x, &aspect, sizeof(float));
+            memcpy(&rainParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
+            rainParams.screenScale.x = ssaoNear;
+            rainParams.screenScale.y = ssaoFar;
+            worker->commandList->setPipeline(pipeline);
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
+            worker->commandList->setGraphicsPushConstants(0, &rainParams);
+            worker->commandList->drawInstanced(HifiRainQuads * 6, 1, 0, 0);
+            previousPipeline = nullptr;
+            previousScissor = RenderRect();
+            previousCallType = InstanceDrawCall::Type::Unknown;
+        };
         auto submitEffects = [&]() {
             if (hifiScene) {
                 submitHifiGrass();
                 submitHifiFire();
+                submitHifiRain();
             }
 
             if (jfgRayReflect) {
@@ -2612,6 +2640,8 @@ namespace RT64 {
         hifiWaterDepthPipeline = rasterShaderUber->hifiWaterDepthPipeline.get();
         hifiFirePipeline = rasterShaderUber->hifiFirePipeline.get();
         hifiAirPipeline = rasterShaderUber->hifiAirPipeline.get();
+        hifiRainPipeline = rasterShaderUber->hifiRainPipeline.get();
+        hifiRainRayPipeline = rasterShaderUber->hifiRainRayPipeline.get();
         hifiMeasurePipeline = rasterShaderUber->hifiMeasurePipeline.get();
         hifiExposePipeline = rasterShaderUber->hifiExposePipeline.get();
         hifiTonemapPipeline = rasterShaderUber->hifiTonemapPipeline.get();
@@ -3746,7 +3776,9 @@ namespace RT64 {
         const float hifiTime = (hifiTimeEnv != nullptr) ? float(atof(hifiTimeEnv)) : float(fmod(std::chrono::duration<double>(std::chrono::steady_clock::now() - hifiStart).count(), 20000.0));
         const float hifiWindDir = rt64_jfg_hifi_wind_dir.load(std::memory_order_relaxed);
         const bool hifiSkyOn = (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_sky_on.load(std::memory_order_relaxed) != 0);
-        const float hifiCoverage = rt64_jfg_hifi_clouds.load(std::memory_order_relaxed);
+        const float hifiStorm = std::clamp(std::max(rt64_jfg_hifi_rain[6].load(std::memory_order_relaxed), rt64_jfg_hifi_rain[1].load(std::memory_order_relaxed) * 0.7f), 0.0f, 1.0f) *
+            ((rt64_jfg_hifi_rain[0].load(std::memory_order_relaxed) > 0.5f) ? 1.0f : 0.0f); // rain brings cloud, a storm overcast
+        const float hifiCoverage = rt64_jfg_hifi_clouds.load(std::memory_order_relaxed) + (1.0f - rt64_jfg_hifi_clouds.load(std::memory_order_relaxed)) * hifiStorm * 0.95f;
         auto hifiSkyParam = [](int i) { return rt64_jfg_hifi_sky_params[i].load(std::memory_order_relaxed); };
         frame.hifi6 = { hifiSkyParam(0), hifiSkyParam(1), hifiSkyParam(2), hifiSkyParam(3) };
         frame.hifi7 = { hifiSkyParam(4), hifiSkyParam(5), hifiSkyParam(6), hifiSkyParam(7) };
@@ -3826,6 +3858,26 @@ namespace RT64 {
             rt64_jfg_hifi_occlusion.load(std::memory_order_relaxed), rt64_jfg_hifi_shine.load(std::memory_order_relaxed) };
         frame.hifi = { rt64_jfg_hifi_sun.load(std::memory_order_relaxed), rt64_jfg_hifi_sky.load(std::memory_order_relaxed), rt64_jfg_hifi_ambient.load(std::memory_order_relaxed),
             ((rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0)) ? 1.0f : 0.0f };
+        {
+            // JFG PORT: High Fidelity's weather. Rain dims the sun and thickens the air; lightning lights everything for a moment from
+            // high above, as a strong bluish sun with its shadows.
+            auto rainParam = [](int i) { return rt64_jfg_hifi_rain[i].load(std::memory_order_relaxed); };
+            const bool weatherOn = (rainParam(0) > 0.5f) && (frame.hifi.w > 0.5f);
+            const float rain = weatherOn ? rainParam(1) : 0.0f;
+            const float flash = weatherOn ? rainParam(5) : 0.0f;
+            frame.hifi19 = { rain, weatherOn ? rainParam(4) * rainParam(8) : 0.0f, flash, hifiStorm };
+            frame.hifi20 = { rainParam(2), rainParam(3), rainParam(7), rainParam(9) };
+            if (weatherOn) {
+                frame.hifi.x *= 1.0f - 0.85f * hifiStorm;
+                frame.hifi15.y *= 1.0f + 3.0f * hifiStorm;
+                if (flash > 0.0f) {
+                    const hlslpp::float3 dir = hlslpp::normalize(hlslpp::float3(0.35f, 1.0f, 0.25f));
+                    frame.sunDir = { float(dir.x), float(dir.y), float(dir.z), 1.0f };
+                    frame.sunColor = { 0.8f, 0.86f, 1.0f, float(frame.sunColor.w) };
+                    frame.hifi.x = std::max(float(frame.hifi.x), 9.0f * flash);
+                }
+            }
+        }
         jfgFrameData.assign(1, frame);
 
         jfgLightCount = uint32_t(jfgLights.size());

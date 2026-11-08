@@ -654,6 +654,31 @@ void jfgHifiFlame(inout float3 color, inout float alpha, float3 world, float2 pi
 
 #include "JfgAir.hlsli"
 
+// JFG PORT: High Fidelity's rain rings: drops landing on still water at random spots, each ring spreading and fading. The slope
+// they give the surface (xz), for a normal.
+float2 jfgRainRings(float2 xz, float t) {
+    const float Cell = 9.0f;
+    const float2 base = floor(xz / Cell);
+    float2 slope = 0.0f;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            const float2 c = base + float2(x, y);
+            const float h = frac(sin(dot(c, float2(12.9898f, 78.233f))) * 43758.5453f);
+            const float cycle = t / 0.9f + h;
+            const float phase = frac(cycle);
+            const float k = floor(cycle) + h * 31.0f;
+            const float2 centre = (c + float2(frac(sin(k * 3.17f) * 43758.5453f), frac(sin(k * 7.31f) * 43758.5453f))) * Cell;
+            const float2 away = xz - centre;
+            const float r = length(away);
+            const float ring = r - phase * 5.0f;
+            const float wave = exp(-ring * ring * 1.5f) * (1.0f - phase) * sin(ring * 5.0f);
+            slope += (r > 0.01f) ? (away / r) * wave : 0.0f;
+        }
+    }
+
+    return slope;
+}
+
 float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
@@ -679,7 +704,8 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
     const float e = 1.5f;
     const float h = jfgWaterHeight(p.xz, near, f);
     const float2 slope = float2(jfgWaterHeight(p.xz + float2(e, 0.0f), near, f) - h, jfgWaterHeight(p.xz + float2(0.0f, e), near, f) - h) / e;
-    const float3 n = normalize(float3(-slope.x * f.hifi9.y * lerp(0.6f, 2.0f, near), 1.0f, -slope.y * f.hifi9.y * lerp(0.6f, 2.0f, near)));
+    const float2 rings = (f.hifi19.x > 0.0f) ? jfgRainRings(p.xz, f.hifi4.x) * saturate(f.hifi19.x * 2.0f) * 0.35f * near : 0.0f; // rain on it
+    const float3 n = normalize(float3(-slope.x * f.hifi9.y * lerp(0.6f, 2.0f, near) - rings.x, 1.0f, -slope.y * f.hifi9.y * lerp(0.6f, 2.0f, near) - rings.y));
 
     const float lit = (f.sunDir.w > 0.5f) ? (jfgSunVisibility(p, float3(0.0f, 1.0f, 0.0f), 1.0f) * jfgCloudLit(p, f)) : 0.0f;
     const float3 sunHue = pow(f.sunColor.rgb / max(max(f.sunColor.r, max(f.sunColor.g, f.sunColor.b)), 1e-3f), 2.2f);
@@ -1526,6 +1552,61 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             const float grazing = pow(1.0f - saturate(dot(toCamera, normalize(jfgShadedNormal))), 5.0f);
             const float3 envFresnel = jfgPbrF0 + (max((1.0f - rough).xxx, jfgPbrF0) - jfgPbrF0) * grazing;
             resultColor.rgb = resultColor.rgb * (1.0f - jfgMetal) * jfgMapAO * (1.0f - envFresnel) + jfgSpecular + envColor * envFresnel * jfgMapAO * (1.0f - 0.5f * rough);
+        }
+
+        // JFG PORT: High Fidelity's weather: what the rain reaches gets wet, darker and shinier with the sky in it, and flat ground fills
+        // with puddles that take the rain's rings. Not under cover (a ray up), not water, not see-through effects.
+        if ((jfgFrame[0].hifi19.y > 0.001f) && (vertexWorldPos.w > 0.5f) && !jfgHifiWaterHere && !(Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd())) {
+            const JfgFrame wf = jfgFrame[0];
+            const float3 wn = normalize(jfgShadedNormal);
+            float exposed = saturate(wn.y * 0.6f + 0.55f); // walls a little, undersides not at all
+#ifdef JFG_RAY_QUERY
+            if ((wf.hifi12.z > 0.5f) && (exposed > 0.0f)) {
+                RayDesc ray;
+                ray.Origin = vertexWorldPos.xyz + jfgFlatNormal * 2.0f;
+                ray.Direction = float3(0.0f, 1.0f, 0.0f);
+                ray.TMin = 0.5f;
+                ray.TMax = 1500.0f;
+                RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> query;
+                query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
+                query.Proceed();
+                if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+                    exposed = 0.0f;
+                }
+            }
+#endif
+            const float wet = wf.hifi19.y * exposed;
+            if (wet > 0.001f) {
+                const float3 toEye = normalize(wf.viewToWorld[3].xyz - vertexWorldPos.xyz); // the view's eye: f.camera is the game's camera, not the fly camera
+                float puddle = 0.0f;
+                if (((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && (jfgFlatNormal.y > 0.96f)) {
+                    const float mask = jfgWaterNoise(vertexWorldPos.xz / 160.0f) * 0.7f + jfgWaterNoise(vertexWorldPos.xz / 47.0f) * 0.3f;
+                    const float level = 1.0f - saturate(wet * 0.28f * wf.hifi20.w);
+                    puddle = smoothstep(level, level + 0.08f, mask);
+                }
+
+                float3 pn = wn;
+                if ((puddle > 0.0f) && (wf.hifi19.x > 0.0f)) {
+                    const float2 rings = jfgRainRings(vertexWorldPos.xz, wf.hifi4.x) * saturate(wf.hifi19.x * 2.0f) * 0.3f;
+                    pn = normalize(lerp(wn, normalize(float3(-rings.x, 1.0f, -rings.y)), puddle));
+                }
+
+                const float3 skyLinear = pow(max(wf.sky.rgb, 0.0f), 2.2f) * wf.hifi.y + wf.hifi19.z * 2.0f;
+                const float3 mirror = reflect(-toEye, pn);
+                float3 mirrored = skyLinear * lerp(0.3f, 1.0f, saturate(mirror.y * 0.5f + 0.5f));
+#ifdef JFG_RAY_QUERY
+                // Puddles mirror what is around them (the ray-traced reflections' picture), the sky where that has nothing.
+                if ((puddle > 0.0f) && (wf.reflect.w > 0.5f) && (wf.hifi12.z > 0.5f)) {
+                    const float4 around = jfgReflection(vertexWorldPos.xyz, pn, wf);
+                    mirrored = lerp(mirrored, around.rgb, around.a);
+                }
+#endif
+                const float fresnel = 0.02f + 0.98f * pow(1.0f - saturate(dot(pn, toEye)), 5.0f);
+                const float porous = saturate(1.0f - jfgMetal); // metal doesn't darken
+                resultColor.rgb *= lerp(1.0f, 0.55f, wet * porous);
+                resultColor.rgb += mirrored * fresnel * wet * 0.35f;
+                resultColor.rgb = lerp(resultColor.rgb, resultColor.rgb * 0.3f + mirrored * lerp(0.05f, 0.9f, fresnel), puddle);
+            }
         }
 
         // JFG PORT: High Fidelity's fire: a blended draw that writes no depth (not the level's), by a fire.

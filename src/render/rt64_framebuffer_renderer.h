@@ -115,6 +115,9 @@ namespace RT64 {
         RenderPipeline *hifiWaterDepthPipeline = nullptr;
         RenderPipeline *hifiFirePipeline = nullptr; // JFG PORT: embers, smoke and heat haze (HifiFire.hlsl)
         RenderPipeline *hifiAirPipeline = nullptr; // JFG PORT: the air over the picture (HifiAir.hlsl)
+        RenderPipeline *hifiRainPipeline = nullptr; // JFG PORT: rain and splashes (HifiRain.hlsl)
+        RenderPipeline *hifiRainRayPipeline = nullptr;
+        static const uint32_t HifiRainQuads = 8000 + 1200; // drops and splashes (as in HifiRain.hlsl)
         static const uint32_t HifiAirWidth = 160, HifiAirHeight = 90, HifiAirDepth = 64; // the fog grid (JfgFogCS.hlsl)
         std::unique_ptr<RenderBuffer> hifiAirBuffer; // its cells: light the air adds on the way (rgb), what's left of the view (a)
         std::unique_ptr<JfgFogDescriptorSet> hifiAirSet;
