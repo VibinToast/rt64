@@ -27,6 +27,7 @@
 #include "gbi/rt64_f3d.h"
 #include "shared/rt64_framebuffer_params.h"
 #include "shared/rt64_raster_params.h"
+#include "shared/rt64_blender.h"
 
 #include "rt64_descriptor_sets.h"
 #include "rt64_render_worker.h"
@@ -103,6 +104,11 @@ void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std:
 
 // High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints.
 std::atomic<float> rt64_jfg_hifi_water[13] = { 1.0f, 1.0f, 1.0f, 400.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+// High Fidelity's fire: on, flame glow, flame motion, soft edges, embers, smoke, heat haze, flicker; and the fires the port
+// found (flickering warm lights): x, y, z, brightness against average.
+std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+std::atomic<float> rt64_jfg_hifi_fires[32] = {};
+std::atomic<int> rt64_jfg_hifi_fire_count{ 0 };
 std::atomic<float> rt64_jfg_hifi_sky_params[11] = { 1.0f, 0.07f, 7000.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f };
 std::atomic<int> rt64_jfg_hifi_sky_on{ 1 };
 std::atomic<float> rt64_jfg_hifi_clouds{ 0.45f };
@@ -820,6 +826,10 @@ namespace RT64 {
             targetsPresent && (fbStorage->colorWriteDepthRead != nullptr) && !jfgPausedAny;
         bool hifiScene = false; // JFG PORT: the game's picture during play, in linear light up to the HUD
         const bool hifiWaterWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f);
+        // ... and the same copy for fire (soft edges, heat haze), when there is any.
+        const bool hifiFireWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (rt64_jfg_hifi_fire[0].load(std::memory_order_relaxed) > 0.5f) &&
+            (rt64_jfg_hifi_fire_count.load(std::memory_order_relaxed) > 0);
+        const bool hifiPictureWanted = hifiWaterWanted || hifiFireWanted;
         const uint32_t SsaoMinDepthWrites = 12;
         const uint32_t sceneDrawCount = uint32_t(rasterScene.instanceIndices.size());
         uint32_t ssaoPosition = UINT32_MAX;
@@ -886,7 +896,7 @@ namespace RT64 {
                 worldScene = false;
             }
             if (depthWrites >= SsaoMinDepthWrites) {
-                ssaoPosition = (ssaoOn || hifiWaterWanted) ? (lastWritePosition + 1) : UINT32_MAX; // JFG PORT: water's copy of the scene goes there too
+                ssaoPosition = (ssaoOn || hifiPictureWanted) ? (lastWritePosition + 1) : UINT32_MAX; // JFG PORT: water's copy of the scene goes there too
                 const bool fullHeight = uint64_t(std::max(sceneBottom - sceneTop, 0)) * 10ULL >= uint64_t(fbStorage->colorTarget->height) * 9ULL;
                 // The level's own fog shows when its scenery blends with the fog colour and the fog lies within the far plane.
                 const bool gameFog = (fogBlendWrites > 0) && (rt64_jfg_fog_blocked.load(std::memory_order_relaxed) != 0);
@@ -1467,9 +1477,31 @@ namespace RT64 {
             previousScissor = RenderRect();
             previousCallType = InstanceDrawCall::Type::Unknown;
         };
+        // JFG PORT: High Fidelity's embers, smoke and heat haze over the fires (HifiFire.hlsl), tested against the depth, not writing it.
+        auto submitHifiFire = [&]() {
+            const uint32_t fires = uint32_t(std::clamp(rt64_jfg_hifi_fire_count.load(std::memory_order_relaxed), 0, 8));
+            if ((hifiFirePipeline == nullptr) || !hifiFireWanted || (fires == 0) || (ssaoNear <= 0.0f)) {
+                return;
+            }
+
+            interop::RasterParams fireParams = {};
+            const float aspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
+            memcpy(&fireParams.padding.x, &aspect, sizeof(float));
+            memcpy(&fireParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
+            fireParams.screenScale.x = ssaoNear;
+            fireParams.screenScale.y = ssaoFar;
+            worker->commandList->setPipeline(hifiFirePipeline);
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
+            worker->commandList->setGraphicsPushConstants(0, &fireParams);
+            worker->commandList->drawInstanced(fires * HifiFireQuadsPerFire * 6, 1, 0, 0);
+            previousPipeline = nullptr;
+            previousScissor = RenderRect();
+            previousCallType = InstanceDrawCall::Type::Unknown;
+        };
         auto submitEffects = [&]() {
             if (hifiScene) {
                 submitHifiGrass();
+                submitHifiFire();
             }
 
             if (jfgRayReflect) {
@@ -1579,7 +1611,7 @@ namespace RT64 {
                     submitSsao();
                 }
 
-                if (hifiScene && hifiWaterWanted) {
+                if (hifiScene && hifiPictureWanted) {
                     submitHifiWaterPicture();
                 }
 
@@ -2535,6 +2567,7 @@ namespace RT64 {
         hifiSkyPipeline = rasterShaderUber->hifiSkyPipeline.get();
         hifiSkyCompositePipeline = rasterShaderUber->hifiSkyCompositePipeline.get();
         hifiWaterDepthPipeline = rasterShaderUber->hifiWaterDepthPipeline.get();
+        hifiFirePipeline = rasterShaderUber->hifiFirePipeline.get();
         hifiMeasurePipeline = rasterShaderUber->hifiMeasurePipeline.get();
         hifiExposePipeline = rasterShaderUber->hifiExposePipeline.get();
         hifiTonemapPipeline = rasterShaderUber->hifiTonemapPipeline.get();
@@ -2726,6 +2759,153 @@ namespace RT64 {
                     }
                 }
             }
+        }
+
+        // JFG PORT: High Fidelity's fires: something drawn see-through without writing depth (not the level), whose texture keeps
+        // changing (the game animates flames by swapping pictures; a glow card keeps one), that has stayed put for a moment (an
+        // explosion doesn't) next to a warm light (last frame's). Each is kept as the bottom of its flames (world) and their
+        // height; JFG_HIFI_FIRE_LOG=1 prints them.
+        if (jfgPairHasLevel && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_fire[0].load(std::memory_order_relaxed) > 0.5f)) {
+            struct Candidate { float lo[3], hi[3]; uint32_t draws, triangles; uint64_t texture; };
+            thread_local std::unordered_map<int64_t, Candidate> candidates;
+            candidates.clear();
+            for (uint32_t pr = 0; pr < fbPair.projectionCount; pr++) {
+                const Projection &proj = fbPair.projections[pr];
+                if (proj.type != Projection::Type::Perspective) {
+                    continue;
+                }
+
+                for (uint32_t d = 0; d < proj.gameCallCount; d++) {
+                    const GameCall &call = proj.gameCalls[d];
+                    if (call.callDesc.jfgLevel || call.shaderDesc.otherMode.zUpd() || !interop::Blender::usesAlphaBlend(call.shaderDesc.otherMode)) {
+                        continue;
+                    }
+
+                    const int64_t world = jfgCallWorld(call);
+                    if ((world < 0) || (size_t(world) >= drawData.worldTransforms.size())) {
+                        continue;
+                    }
+
+                    float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+                    jfgCallBounds(call, lo, hi);
+                    if (lo[0] > hi[0]) {
+                        continue;
+                    }
+
+                    // The model's box into the world (rows: world = x r0 + y r1 + z r2 + r3).
+                    const hlslpp::float4x4 m = drawData.worldTransforms[size_t(world)];
+                    Candidate &c = candidates.try_emplace(world, Candidate{ { FLT_MAX, FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX, -FLT_MAX }, 0, 0, 0 }).first->second;
+                    for (int corner = 0; corner < 8; corner++) {
+                        const float x = (corner & 1) ? hi[0] : lo[0], y = (corner & 2) ? hi[1] : lo[1], z = (corner & 4) ? hi[2] : lo[2];
+                        for (int axis = 0; axis < 3; axis++) {
+                            const float w = x * float(m[0][axis]) + y * float(m[1][axis]) + z * float(m[2][axis]) + float(m[3][axis]);
+                            c.lo[axis] = std::min(c.lo[axis], w);
+                            c.hi[axis] = std::max(c.hi[axis], w);
+                        }
+                    }
+
+                    c.draws++;
+                    c.triangles += call.callDesc.triangleCount;
+                    if ((c.texture == 0) && (call.callDesc.tileCount > 0) && (call.callDesc.tileIndex < drawData.callTiles.size())) {
+                        c.texture = drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID;
+                    }
+                }
+            }
+
+            struct Seen { float x, y, z, height; uint32_t first, last; uint64_t textures[4]; uint32_t textureCount; };
+            static std::vector<Seen> seen;
+            static uint32_t tick = 0;
+            static const bool fireLog = std::getenv("JFG_HIFI_FIRE_LOG") != nullptr;
+            tick++;
+            for (const auto &[world, c] : candidates) {
+                const float sizeX = c.hi[0] - c.lo[0], sizeY = c.hi[1] - c.lo[1], sizeZ = c.hi[2] - c.lo[2];
+                if (fireLog && ((tick % 90) == 0)) {
+                    fprintf(stderr, "[fire] candidate %lld draws %u triangles %u texture %016llx lo %.0f %.0f %.0f hi %.0f %.0f %.0f\n", (long long)world, c.draws, c.triangles, (unsigned long long)c.texture,
+                        c.lo[0], c.lo[1], c.lo[2], c.hi[0], c.hi[1], c.hi[2]);
+                }
+
+                if ((c.texture == 0) || (sizeY < 8.0f) || (sizeX > 300.0f) || (sizeY > 400.0f) || (sizeZ > 300.0f)) {
+                    continue;
+                }
+
+                // Next to a warm light (red at least about as strong as green, both well above blue).
+                const float cx = (c.lo[0] + c.hi[0]) * 0.5f, cy = (c.lo[1] + c.hi[1]) * 0.5f, cz = (c.lo[2] + c.hi[2]) * 0.5f;
+                const float lightReach = std::max(sizeY, 60.0f) * 1.2f;
+                bool warmLight = false;
+                for (size_t l = 0; (l < jfgLightCount) && (l < jfgLights.size()) && !warmLight; l++) {
+                    const interop::JfgLight &light = jfgLights[l];
+                    const float r = float(light.colorInner.x), g = float(light.colorInner.y), b = float(light.colorInner.z);
+                    const float dx = float(light.posRadius.x) - cx, dy = float(light.posRadius.y) - cy, dz = float(light.posRadius.z) - cz;
+                    warmLight = (r > 0.02f) && (r >= g * 0.95f) && (b < r * 0.8f) && ((dx * dx + dy * dy + dz * dz) < (lightReach * lightReach));
+                }
+
+                if (!warmLight) {
+                    continue;
+                }
+
+                const float x = (c.lo[0] + c.hi[0]) * 0.5f, z = (c.lo[2] + c.hi[2]) * 0.5f;
+                Seen *match = nullptr;
+                for (Seen &s : seen) {
+                    if ((std::fabs(s.x - x) < 30.0f) && (std::fabs(s.z - z) < 30.0f) && (std::fabs(s.y - c.lo[1]) < 30.0f)) {
+                        match = &s;
+                        break;
+                    }
+                }
+
+                if (match == nullptr) {
+                    if (seen.size() >= 64) {
+                        continue;
+                    }
+
+                    seen.push_back({ x, c.lo[1], z, sizeY, tick, tick, { 0, 0, 0, 0 }, 0 });
+                    match = &seen.back();
+                }
+                else if ((tick - match->last) > 600) {
+                    match->first = tick; // gone a long while: counts again from now
+                }
+
+                // Held steady: the flames' own animation makes their box breathe.
+                match->x += (x - match->x) * 0.2f;
+                match->y += (c.lo[1] - match->y) * 0.2f;
+                match->z += (z - match->z) * 0.2f;
+                match->height += (sizeY - match->height) * 0.2f;
+                match->last = tick;
+                bool known = false;
+                for (uint32_t t = 0; t < std::min(match->textureCount, 4U); t++) {
+                    known = known || (match->textures[t] == c.texture);
+                }
+
+                if (!known) {
+                    match->textures[match->textureCount % 4] = c.texture;
+                    match->textureCount++;
+                }
+            }
+
+            // A fire found stays a while after its flames leave the view (or are hidden), so its smoke and embers above don't
+            // vanish with them; the most recently seen come first.
+            seen.erase(std::remove_if(seen.begin(), seen.end(), [&](const Seen &s) { return (tick - s.last) > 900; }), seen.end());
+            std::stable_sort(seen.begin(), seen.end(), [](const Seen &a, const Seen &b) { return a.last > b.last; });
+            int fires = 0;
+            for (const Seen &s : seen) {
+                if ((fires >= 8) || ((tick - s.last) > 300) || ((s.last - s.first) < 30) || (s.textureCount < 3)) {
+                    continue;
+                }
+
+                rt64_jfg_hifi_fires[fires * 4 + 0].store(s.x, std::memory_order_relaxed);
+                rt64_jfg_hifi_fires[fires * 4 + 1].store(s.y, std::memory_order_relaxed);
+                rt64_jfg_hifi_fires[fires * 4 + 2].store(s.z, std::memory_order_relaxed);
+                rt64_jfg_hifi_fires[fires * 4 + 3].store(s.height, std::memory_order_relaxed);
+                if (fireLog && ((tick % 90) == 0)) {
+                    fprintf(stderr, "[fire] %d at %.0f %.0f %.0f height %.0f\n", fires, s.x, s.y, s.z, s.height);
+                }
+
+                fires++;
+            }
+
+            rt64_jfg_hifi_fire_count.store(fires, std::memory_order_relaxed);
+        }
+        else {
+            rt64_jfg_hifi_fire_count.store(0, std::memory_order_relaxed);
         }
 
         // JFG PORT: High Fidelity's grass: on the textures listed for it, facing up, near the camera. A grid in the world and a
@@ -3475,6 +3655,38 @@ namespace RT64 {
         frame.hifi11 = { hifiWaterParam(8), hifiWaterParam(9), hifiWaterParam(10), hifiWaterParam(11) };
         static const char *const hifiWaterDebugEnv = getenv("JFG_HIFI_WATER_DEBUG"); // 1: what's under the water, 2: its depth, 3: the water's body, 4: what it mirrors, 5: how much it mirrors
         frame.hifi12 = { hifiWaterParam(12), (hifiWaterDebugEnv != nullptr) ? float(atof(hifiWaterDebugEnv)) : 0.0f, jfgRayFrame ? 1.0f : 0.0f, 0.0f };
+        {
+            // JFG PORT: High Fidelity's fires and how bright each is now: a slow sway and quicker flutters, the same for its
+            // flames (RasterPS), embers (HifiFire.hlsl) and the lights around it, so they pulse together.
+            auto fireParam = [](int i) { return rt64_jfg_hifi_fire[i].load(std::memory_order_relaxed); };
+            const int fireCount = (fireParam(0) > 0.5f) ? std::clamp(rt64_jfg_hifi_fire_count.load(std::memory_order_relaxed), 0, 8) : 0;
+            frame.hifi13 = { float(fireCount), fireParam(1), fireParam(2), fireParam(3) };
+            frame.hifi14 = { fireParam(4), fireParam(5), fireParam(6), fireParam(7) };
+            float flicker[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+            float lightFlicker[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+            for (int i = 0; i < 8; i++) {
+                frame.fires[i] = { rt64_jfg_hifi_fires[i * 4].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 1].load(std::memory_order_relaxed),
+                    rt64_jfg_hifi_fires[i * 4 + 2].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 3].load(std::memory_order_relaxed) };
+                const float phase = fmodf(std::fabs(float(frame.fires[i].x) * 0.013f + float(frame.fires[i].z) * 0.029f), 6.2831853f); // by place, not by number
+                const float n = 0.22f * sinf(hifiTime * 5.1f + phase) + 0.16f * sinf(hifiTime * 11.7f + phase * 1.7f) + 0.12f * sinf(hifiTime * 23.3f + phase * 2.9f);
+                flicker[i] = std::max(1.0f + n * 0.7f * fireParam(7), 0.0f);
+                lightFlicker[i] = std::max(1.0f + n * 1.3f * fireParam(7), 0.15f); // the light swings more: it is only part of what lights the ground
+            }
+
+            frame.fireFlicker[0] = { flicker[0], flicker[1], flicker[2], flicker[3] };
+            frame.fireFlicker[1] = { flicker[4], flicker[5], flicker[6], flicker[7] };
+            for (interop::JfgLight &light : jfgLights) {
+                for (int i = 0; i < fireCount; i++) {
+                    const float h = float(frame.fires[i].w);
+                    const float dx = float(light.posRadius.x) - float(frame.fires[i].x), dy = float(light.posRadius.y) - (float(frame.fires[i].y) + h * 0.5f), dz = float(light.posRadius.z) - float(frame.fires[i].z);
+                    const float reach = std::max(h * 2.0f, 90.0f);
+                    if ((dx * dx + dy * dy + dz * dz) < (reach * reach)) {
+                        light.colorInner = { float(light.colorInner.x) * lightFlicker[i], float(light.colorInner.y) * lightFlicker[i], float(light.colorInner.z) * lightFlicker[i], float(light.colorInner.w) };
+                        break;
+                    }
+                }
+            }
+        }
         if (hifiSkyOn) {
             // The sky light takes its colour from this sky: blue by day, grey under cloud, dim as the sun goes down.
             const float day = std::clamp((float(sunDir.y) + 0.1f) / 0.4f, 0.05f, 1.0f);
@@ -3528,10 +3740,12 @@ namespace RT64 {
             jfgFrameData[0].reflect.z = jfgViewTanHalfFovY;
             jfgFrameData[0].reflect.w = ((jfgReflectPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
+            jfgFrameData[0].hifi12.w = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
         }
         else {
             jfgFrameData[0].reflect.w = 0.0f;
             jfgFrameData[0].hifi9.x = 0.0f;
+            jfgFrameData[0].hifi12.w = 0.0f;
         }
 
         jfgViewDrawData = nullptr;

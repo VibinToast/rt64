@@ -30,6 +30,8 @@
 #include "shaders/FogPS.hlsl.spirv.h"
 #include "shaders/HifiGrassVS.hlsl.spirv.h"
 #include "shaders/HifiGrassPS.hlsl.spirv.h"
+#include "shaders/HifiFireVS.hlsl.spirv.h"
+#include "shaders/HifiFirePS.hlsl.spirv.h"
 #include "shaders/HifiGrassPSRQ.hlsl.spirv.h"
 #include "shaders/HifiSkyPS.hlsl.spirv.h"
 #include "shaders/HifiWaterDepthPS.hlsl.spirv.h"
@@ -66,6 +68,8 @@
 #   include "shaders/FogPS.hlsl.dxil.h"
 #   include "shaders/HifiGrassVS.hlsl.dxil.h"
 #   include "shaders/HifiGrassPS.hlsl.dxil.h"
+#   include "shaders/HifiFireVS.hlsl.dxil.h"
+#   include "shaders/HifiFirePS.hlsl.dxil.h"
 #   include "shaders/HifiGrassPSRQ.hlsl.dxil.h"
 #   include "shaders/HifiSkyPS.hlsl.dxil.h"
 #   include "shaders/HifiWaterDepthPS.hlsl.dxil.h"
@@ -101,6 +105,8 @@
 #   include "shaders/FogPS.hlsl.metal.h"
 #   include "shaders/HifiGrassVS.hlsl.metal.h"
 #   include "shaders/HifiGrassPS.hlsl.metal.h"
+#   include "shaders/HifiFireVS.hlsl.metal.h"
+#   include "shaders/HifiFirePS.hlsl.metal.h"
 #   include "shaders/HifiSkyPS.hlsl.metal.h"
 #   include "shaders/HifiWaterDepthPS.hlsl.metal.h"
 #   include "shaders/HifiWaterDepthPSMS.hlsl.metal.h"
@@ -813,6 +819,57 @@ namespace RT64 {
                     grassDesc.pixelShader = grassRayPS.get();
                     hifiGrassRayPipeline = device->createGraphicsPipeline(grassDesc);
                 }
+            }
+        }
+
+        // JFG PORT: High Fidelity's embers, smoke and heat haze: premultiplied (embers add, smoke covers), tested against the
+        // depth buffer without writing it, no vertex buffers.
+        {
+            std::unique_ptr<RenderShader> fireVS, firePS;
+            switch (shaderFormat) {
+#   ifdef _WIN32
+            case RenderShaderFormat::DXIL:
+                fireVS = device->createShader(HifiFireVSBlobDXIL, std::size(HifiFireVSBlobDXIL), "VSMain", shaderFormat);
+                firePS = device->createShader(HifiFirePSBlobDXIL, std::size(HifiFirePSBlobDXIL), "PSMain", shaderFormat);
+                break;
+#   endif
+            case RenderShaderFormat::SPIRV:
+                fireVS = device->createShader(HifiFireVSBlobSPIRV, std::size(HifiFireVSBlobSPIRV), "VSMain", shaderFormat);
+                firePS = device->createShader(HifiFirePSBlobSPIRV, std::size(HifiFirePSBlobSPIRV), "PSMain", shaderFormat);
+                break;
+#   ifdef __APPLE__
+            case RenderShaderFormat::METAL:
+                fireVS = device->createShader(HifiFireVSBlobMSL, std::size(HifiFireVSBlobMSL), "VSMain", shaderFormat);
+                firePS = device->createShader(HifiFirePSBlobMSL, std::size(HifiFirePSBlobMSL), "PSMain", shaderFormat);
+                break;
+#   endif
+            default:
+                break;
+            }
+
+            if ((fireVS != nullptr) && (firePS != nullptr)) {
+                RenderGraphicsPipelineDesc fireDesc;
+                RenderBlendDesc &fireBlend = fireDesc.renderTargetBlend[0];
+                fireBlend.blendEnabled = true;
+                fireBlend.srcBlend = RenderBlend::ONE;
+                fireBlend.dstBlend = RenderBlend::INV_SRC_ALPHA;
+                fireBlend.blendOp = RenderBlendOperation::ADD;
+                fireBlend.srcBlendAlpha = RenderBlend::ZERO;
+                fireBlend.dstBlendAlpha = RenderBlend::ONE;
+                fireBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                fireDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                fireDesc.renderTargetCount = 1;
+                fireDesc.cullMode = RenderCullMode::NONE;
+                fireDesc.depthEnabled = true;
+                fireDesc.depthWriteEnabled = false;
+                fireDesc.depthFunction = RenderComparisonFunction::LESS_EQUAL;
+                fireDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+                fireDesc.multisampling = multisampling;
+                fireDesc.pipelineLayout = pipelineLayout.get();
+                fireDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+                fireDesc.vertexShader = fireVS.get();
+                fireDesc.pixelShader = firePS.get();
+                hifiFirePipeline = device->createGraphicsPipeline(fireDesc);
             }
         }
 

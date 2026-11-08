@@ -113,6 +113,8 @@ namespace RT64 {
         RenderPipeline *hifiSkyPipeline = nullptr;
         RenderPipeline *hifiSkyCompositePipeline = nullptr;
         RenderPipeline *hifiWaterDepthPipeline = nullptr;
+        RenderPipeline *hifiFirePipeline = nullptr; // JFG PORT: embers, smoke and heat haze (HifiFire.hlsl)
+        static const uint32_t HifiFireQuadsPerFire = 97; // 64 embers, 32 smoke puffs, 1 haze (as in HifiFire.hlsl)
         RenderPipeline *hifiMeasurePipeline = nullptr; // JFG PORT: High Fidelity, bloom layout
         RenderPipeline *hifiExposePipeline = nullptr;
         RenderPipeline *hifiTonemapPipeline = nullptr;

@@ -76,7 +76,12 @@ namespace interop {
         float4 hifi9;       // water: x = on (1, the scene's copy is there), y = ripples, z = their speed, w = clarity (world units)
         float4 hifi10;      // rgb = deep water's colour, w = how much the game's own water colour counts (0-1)
         float4 hifi11;      // x = refraction, y = reflections, z = foam, w = caustics
-        float4 hifi12;      // x = sun glints, y = JFG_HIFI_WATER_DEBUG, z = the ray-traced scene is there (1)
+        float4 hifi12;      // x = sun glints, y = JFG_HIFI_WATER_DEBUG, z = the ray-traced scene is there (1), w = the scene's copy
+                            // (jfgWaterPicture: linear light, distance along the view in alpha) is there (1)
+        float4 hifi13;      // fire: x = how many fires (0 = off), y = flame glow, z = flame motion, w = soft edges
+        float4 hifi14;      // x = embers, y = smoke, z = heat haze, w = flicker
+        float4 fires[8];    // xyz = the bottom of a fire's flames (world), w = their height
+        float4 fireFlicker[2]; // how bright each fire is now (1 = its average), four a row
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

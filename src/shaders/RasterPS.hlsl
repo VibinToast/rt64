@@ -595,6 +595,62 @@ float3 jfgWaterProject(float3 p, float aspect, JfgFrame f) {
     return float3(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f, z);
 }
 
+// JFG PORT: High Fidelity's fire. The nearest fire (jfgFrame's fires: the bottom of the flames and their height) within
+// reach of a point (w = 0 when there is none), and how bright it is now.
+float4 jfgNearFire(float3 p, JfgFrame f, out float flicker) {
+    flicker = 1.0f;
+    float4 nearest = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float best = 1e9f;
+    for (uint i = 0; i < 8; i++) {
+        if (float(i) >= f.hifi13.x) {
+            break;
+        }
+
+        // Within the flames' column: about their width across, from just below them to a little above.
+        const float4 fire = f.fires[i];
+        const float d = distance(p.xz, fire.xz);
+        if ((d < max(fire.w * 0.45f, 25.0f)) && (p.y > fire.y - 15.0f) && (p.y < fire.y + fire.w * 1.2f) && (d < best)) {
+            best = d;
+            const float4 row = f.fireFlicker[i / 4];
+            const uint c = i % 4;
+            nearest = fire;
+            flicker = (c == 0) ? row.x : ((c == 1) ? row.y : ((c == 2) ? row.z : row.w));
+        }
+    }
+
+    return nearest;
+}
+
+// Smooth noise in 3D, from two layers of the 2D noise.
+float jfgFireNoise(float3 p) {
+    const float y = floor(p.y);
+    const float u = frac(p.y) * frac(p.y) * (3.0f - 2.0f * frac(p.y));
+    return lerp(jfgWaterNoise(p.xz + y * float2(17.3f, 31.7f)), jfgWaterNoise(p.xz + (y + 1.0f) * float2(17.3f, 31.7f)), u);
+}
+
+// A see-through draw by a fire (linear light): its bright, warm parts glow in HDR, tongues of brighter and darker flame rise
+// through it, it pulses with the fire's light, and it fades out where it meets what's behind it (the ground, the logs).
+void jfgHifiFlame(inout float3 color, inout float alpha, float3 world, float2 pixel, float4 fire, float flicker, JfgFrame f) {
+    const float t = f.hifi4.x;
+    const float luma = dot(color, float3(0.2126f, 0.7152f, 0.0722f));
+    const float warm = saturate((color.r - color.b) / max(color.r, 1e-3f));
+    const float up = saturate((world.y - fire.y) / max(fire.w, 1.0f)); // 0 at the bottom of the flames, 1 at their top
+    const float tongues = jfgFireNoise(world * float3(0.08f, 0.045f, 0.08f) + float3(0.0f, -t * 2.1f, 0.0f)) * 0.65f +
+        jfgFireNoise(world * float3(0.19f, 0.11f, 0.19f) + float3(3.1f, -t * 3.9f, 1.7f)) * 0.35f;
+    const float motion = saturate(f.hifi13.z);
+    color *= lerp(1.0f, 0.7f + 0.6f * tongues, motion * 0.8f);
+    alpha *= lerp(1.0f, saturate(0.3f + 1.2f * tongues), motion * 0.5f * smoothstep(0.6f, 0.95f, up)); // licking at the tips only
+    color *= 1.0f + f.hifi13.y * 4.0f * smoothstep(0.06f, 0.6f, luma) * warm;
+    color *= flicker;
+    if ((f.hifi12.w > 0.5f) && (f.hifi13.w > 0.0f)) {
+        uint width, height;
+        jfgWaterPicture.GetDimensions(width, height);
+        const float behind = jfgWaterPicture.Load(int3(clamp(int2(pixel), int2(0, 0), int2(width, height) - 1), 0)).a;
+        const float here = jfgWaterProject(world, float(width) / float(height), f).z;
+        alpha *= saturate((behind - here) / (14.0f * f.hifi13.w));
+    }
+}
+
 float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
@@ -1463,6 +1519,16 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             const float grazing = pow(1.0f - saturate(dot(toCamera, normalize(jfgShadedNormal))), 5.0f);
             const float3 envFresnel = jfgPbrF0 + (max((1.0f - rough).xxx, jfgPbrF0) - jfgPbrF0) * grazing;
             resultColor.rgb = resultColor.rgb * (1.0f - jfgMetal) * jfgMapAO * (1.0f - envFresnel) + jfgSpecular + envColor * envFresnel * jfgMapAO * (1.0f - 0.5f * rough);
+        }
+
+        // JFG PORT: High Fidelity's fire: a blended draw that writes no depth (not the level's), by a fire.
+        if (((gConstants.padding.x & RASTER_JFG_LEVEL) == 0) && (jfgFrame[0].hifi13.x > 0.5f) && (vertexWorldPos.w > 0.5f) &&
+            Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd()) {
+            float fireFlicker;
+            const float4 fire = jfgNearFire(vertexWorldPos.xyz, jfgFrame[0], fireFlicker);
+            if (fire.w > 0.0f) {
+                jfgHifiFlame(resultColor.rgb, resultAlpha.a, vertexWorldPos.xyz, vertexPosition.xy, fire, fireFlicker, jfgFrame[0]);
+            }
         }
 
         if (jfgHifiWaterHere) {
