@@ -13,8 +13,11 @@
 [[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
 StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
 StructuredBuffer<float4> jfgGrass : register(t81, space0);
+Texture2D<float4> jfgWaterPicture : register(t82, space0);
+StructuredBuffer<float4> jfgFog : register(t83, space0);
 
 #include "JfgSky.hlsli"
+#include "JfgAir.hlsli"
 
 #ifdef JFG_RAY_QUERY
 RaytracingAccelerationStructure jfgScene : register(t74, space0);
@@ -100,6 +103,10 @@ float4 PSMain(in float4 pos : SV_POSITION, in float3 color : COLOR0, in float3 w
     const float through = pow(saturate(dot(-toCamera, f.sunDir.xyz)), 3.0f) * 1.4f * along;
     const float3 sky = pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y * lerp(0.35f, 1.0f, along);
     const float3 result = albedo * (sunHue * f.hifi.x * lit * (diffuse + through) * 0.55f + sky);
-    return float4(result, 1.0f);
+    // The air between it and the camera (drawn after the air went over the rest of the scene).
+    uint airWidth, airHeight;
+    jfgWaterPicture.GetDimensions(airWidth, airHeight);
+    const float4 air = jfgAirAt(pos.xy, float2(airWidth, airHeight), pos.w, f);
+    return float4(result * air.a + air.rgb, 1.0f);
 }
 #endif

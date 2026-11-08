@@ -20,6 +20,7 @@
 #include "shaders/GaussianFilterRGB3x3CS.hlsl.spirv.h"
 #include "shaders/BoxFilterCS.hlsl.spirv.h"
 #include "shaders/JfgProbeCS.hlsl.spirv.h"
+#include "shaders/JfgFogCS.hlsl.spirv.h"
 #include "shaders/BicubicScalingCS.hlsl.spirv.h"
 #include "shaders/HistogramAverageCS.hlsl.spirv.h"
 #include "shaders/HistogramClearCS.hlsl.spirv.h"
@@ -67,6 +68,7 @@
 #   include "shaders/GaussianFilterRGB3x3CS.hlsl.dxil.h"
 #   include "shaders/BoxFilterCS.hlsl.dxil.h"
 #   include "shaders/JfgProbeCS.hlsl.dxil.h"
+#   include "shaders/JfgFogCS.hlsl.dxil.h"
 #   include "shaders/BicubicScalingCS.hlsl.dxil.h"
 #   include "shaders/HistogramAverageCS.hlsl.dxil.h"
 #   include "shaders/HistogramClearCS.hlsl.dxil.h"
@@ -544,6 +546,30 @@ namespace RT64 {
                 jfgProbe.pipelineLayout = layoutBuilder.create(device);
                 RenderComputePipelineDesc pipelineDesc(jfgProbe.pipelineLayout.get(), computeShader.get(), 32, 1, 1);
                 jfgProbe.pipeline = device->createComputePipeline(pipelineDesc);
+            }
+        }
+
+        // JFG PORT: High Fidelity's air, the fog grid (JfgFogCS.hlsl, shader model 6.5 for RayQuery): a column of cells per thread.
+        if (deviceCapabilities.rayQuery) {
+            std::unique_ptr<RenderShader> computeShader;
+#   ifdef _WIN32
+            if (shaderFormat == RenderShaderFormat::DXIL) {
+                computeShader = device->createShader(JfgFogCSBlobDXIL, std::size(JfgFogCSBlobDXIL), "CSMain", shaderFormat);
+            }
+#   endif
+            if (shaderFormat == RenderShaderFormat::SPIRV) {
+                computeShader = device->createShader(JfgFogCSBlobSPIRV, std::size(JfgFogCSBlobSPIRV), "CSMain", shaderFormat);
+            }
+
+            if (computeShader != nullptr) {
+                JfgFogDescriptorSet descriptorSet;
+                layoutBuilder.begin();
+                layoutBuilder.addPushConstant(0, 0, sizeof(uint32_t) * 8, RenderShaderStageFlag::COMPUTE);
+                layoutBuilder.addDescriptorSet(descriptorSet);
+                layoutBuilder.end();
+                jfgFog.pipelineLayout = layoutBuilder.create(device);
+                RenderComputePipelineDesc pipelineDesc(jfgFog.pipelineLayout.get(), computeShader.get(), 64, 1, 1);
+                jfgFog.pipeline = device->createComputePipeline(pipelineDesc);
             }
         }
 

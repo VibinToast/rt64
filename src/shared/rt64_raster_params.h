@@ -16,6 +16,7 @@
 #define RASTER_JFG_DEBUG_NORMAL 0x8 // show the surface direction as colour
 #define RASTER_JFG_DEBUG_SHADOW 0x10 // paint where the casters block the frame's lights red
 #define RASTER_JFG_LINEAR       0x40 // High Fidelity: the world's draws output linear light; tone mapped before the HUD
+#define RASTER_JFG_AIR          0x80 // High Fidelity: drawn after the air went over the solid scene, so it takes its own (JfgAir.hlsli)
 #define RASTER_JFG_UNLIT        0x20 // an object the game draws unlit (no lit model), seen through the level's camera:
                                      // lit like the level, facing from its own surface (rt64_jfg_unlit_objects)
 // padding.x bits 16-23: how dark the shadows of characters and objects are (0-255).

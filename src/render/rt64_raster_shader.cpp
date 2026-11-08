@@ -32,6 +32,8 @@
 #include "shaders/HifiGrassPS.hlsl.spirv.h"
 #include "shaders/HifiFireVS.hlsl.spirv.h"
 #include "shaders/HifiFirePS.hlsl.spirv.h"
+#include "shaders/HifiAirVS.hlsl.spirv.h"
+#include "shaders/HifiAirPS.hlsl.spirv.h"
 #include "shaders/HifiGrassPSRQ.hlsl.spirv.h"
 #include "shaders/HifiSkyPS.hlsl.spirv.h"
 #include "shaders/HifiWaterDepthPS.hlsl.spirv.h"
@@ -70,6 +72,8 @@
 #   include "shaders/HifiGrassPS.hlsl.dxil.h"
 #   include "shaders/HifiFireVS.hlsl.dxil.h"
 #   include "shaders/HifiFirePS.hlsl.dxil.h"
+#   include "shaders/HifiAirVS.hlsl.dxil.h"
+#   include "shaders/HifiAirPS.hlsl.dxil.h"
 #   include "shaders/HifiGrassPSRQ.hlsl.dxil.h"
 #   include "shaders/HifiSkyPS.hlsl.dxil.h"
 #   include "shaders/HifiWaterDepthPS.hlsl.dxil.h"
@@ -107,6 +111,8 @@
 #   include "shaders/HifiGrassPS.hlsl.metal.h"
 #   include "shaders/HifiFireVS.hlsl.metal.h"
 #   include "shaders/HifiFirePS.hlsl.metal.h"
+#   include "shaders/HifiAirVS.hlsl.metal.h"
+#   include "shaders/HifiAirPS.hlsl.metal.h"
 #   include "shaders/HifiSkyPS.hlsl.metal.h"
 #   include "shaders/HifiWaterDepthPS.hlsl.metal.h"
 #   include "shaders/HifiWaterDepthPSMS.hlsl.metal.h"
@@ -870,6 +876,56 @@ namespace RT64 {
                 fireDesc.vertexShader = fireVS.get();
                 fireDesc.pixelShader = firePS.get();
                 hifiFirePipeline = device->createGraphicsPipeline(fireDesc);
+            }
+        }
+
+        // JFG PORT: High Fidelity's air over the picture: a full-screen triangle, the light the air adds plus what's behind times
+        // how much of it gets through (ONE, SRC_ALPHA), no depth.
+        {
+            std::unique_ptr<RenderShader> airVS, airPS;
+            switch (shaderFormat) {
+#   ifdef _WIN32
+            case RenderShaderFormat::DXIL:
+                airVS = device->createShader(HifiAirVSBlobDXIL, std::size(HifiAirVSBlobDXIL), "VSMain", shaderFormat);
+                airPS = device->createShader(HifiAirPSBlobDXIL, std::size(HifiAirPSBlobDXIL), "PSMain", shaderFormat);
+                break;
+#   endif
+            case RenderShaderFormat::SPIRV:
+                airVS = device->createShader(HifiAirVSBlobSPIRV, std::size(HifiAirVSBlobSPIRV), "VSMain", shaderFormat);
+                airPS = device->createShader(HifiAirPSBlobSPIRV, std::size(HifiAirPSBlobSPIRV), "PSMain", shaderFormat);
+                break;
+#   ifdef __APPLE__
+            case RenderShaderFormat::METAL:
+                airVS = device->createShader(HifiAirVSBlobMSL, std::size(HifiAirVSBlobMSL), "VSMain", shaderFormat);
+                airPS = device->createShader(HifiAirPSBlobMSL, std::size(HifiAirPSBlobMSL), "PSMain", shaderFormat);
+                break;
+#   endif
+            default:
+                break;
+            }
+
+            if ((airVS != nullptr) && (airPS != nullptr)) {
+                RenderGraphicsPipelineDesc airDesc;
+                RenderBlendDesc &airBlend = airDesc.renderTargetBlend[0];
+                airBlend.blendEnabled = true;
+                airBlend.srcBlend = RenderBlend::ONE;
+                airBlend.dstBlend = RenderBlend::SRC_ALPHA;
+                airBlend.blendOp = RenderBlendOperation::ADD;
+                airBlend.srcBlendAlpha = RenderBlend::ZERO;
+                airBlend.dstBlendAlpha = RenderBlend::ONE;
+                airBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                airDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                airDesc.renderTargetCount = 1;
+                airDesc.cullMode = RenderCullMode::NONE;
+                airDesc.depthEnabled = false;
+                airDesc.depthWriteEnabled = false;
+                airDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+                airDesc.multisampling = multisampling;
+                airDesc.pipelineLayout = pipelineLayout.get();
+                airDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+                airDesc.vertexShader = airVS.get();
+                airDesc.pixelShader = airPS.get();
+                hifiAirPipeline = device->createGraphicsPipeline(airDesc);
             }
         }
 

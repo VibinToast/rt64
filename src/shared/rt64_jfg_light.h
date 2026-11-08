@@ -82,6 +82,13 @@ namespace interop {
         float4 hifi14;      // x = embers, y = smoke, z = heat haze, w = flicker
         float4 fires[8];    // xyz = the bottom of a fire's flames (world), w = their height
         float4 fireFlicker[2]; // how bright each fire is now (1 = its average), four a row
+        float4 hifi15;      // air (JfgFogCS.hlsl, HifiAir.hlsl): x = on (1), y = density at the ground (per world unit), z = how fast it
+                            // thins with height (world units for 1/e), w = the height it starts thinning from (world y)
+        float4 hifi16;      // rgb = the air's own colour (linear, from the level's fog), w = how bright the sun's shafts are
+        float4 hifi17;      // x = how much the light leans forward (Henyey-Greenstein g), y = the fog grid's far distance (units),
+                            // z = dust in the shafts, w = the game's own fog off (1)
+        float4 hifi18;      // x = the level's fog start, y = its end (world units, 0 = none), z = JFG_HIFI_AIR_DEBUG, w = the
+                            // fog grid is there (1)
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

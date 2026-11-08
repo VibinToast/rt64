@@ -106,6 +106,11 @@ void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std:
 std::atomic<float> rt64_jfg_hifi_water[13] = { 1.0f, 1.0f, 1.0f, 400.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 // High Fidelity's fire: on, flame glow, flame motion, soft edges, embers, smoke, heat haze, flicker; and the fires the port
 // found (flickering warm lights): x, y, z, brightness against average.
+// High Fidelity's air: on, amount, how fast it thins with height (units), sun shafts, forward lean (g), the fog grid's reach
+// (units), dust. And the level's own fog, read from its draws: start, end (world units), colour (0-1), found (1).
+std::atomic<float> rt64_jfg_hifi_air[7] = { 1.0f, 1.0f, 350.0f, 1.0f, 0.55f, 4000.0f, 0.3f };
+std::atomic<float> rt64_jfg_level_fog[6] = { 0.0f, 0.0f, 0.6f, 0.65f, 0.7f, 0.0f };
+std::atomic<float> rt64_jfg_hifi_air_ground{ 0.0f };
 std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_fires[32] = {};
 std::atomic<int> rt64_jfg_hifi_fire_count{ 0 };
@@ -587,6 +592,15 @@ namespace RT64 {
         descCommonSet->setBuffer(descCommonSet->jfgWorldNorm, outputBuffers->jfgWorldNormBuffer.buffer.get(), outputBuffers->jfgWorldNormBuffer.allocatedSize);
         descCommonSet->setBuffer(descCommonSet->jfgObjects, jfgObjectsBuffer.get(), sizeof(interop::JfgObjectLight) * jfgObjects.size(), RenderBufferStructuredView(sizeof(interop::JfgObjectLight)));
         descCommonSet->setBuffer(descCommonSet->jfgGrass, hifiGrassBuffer.get(), sizeof(hlslpp::float4) * hifiGrassData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
+        if ((hifiAirBuffer == nullptr) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (shaderLibrary->jfgFog.pipeline != nullptr)) {
+            hifiAirBuffer = worker->device->createBuffer(RenderBufferDesc::DefaultBuffer(uint64_t(sizeof(hlslpp::float4)) * HifiAirWidth * HifiAirHeight * HifiAirDepth,
+                RenderBufferFlag::STORAGE | RenderBufferFlag::UNORDERED_ACCESS));
+            hifiAirSet = std::make_unique<JfgFogDescriptorSet>(worker->device);
+        }
+
+        if (hifiAirBuffer != nullptr) {
+            descCommonSet->setBuffer(descCommonSet->jfgFog, hifiAirBuffer.get(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
+        }
         if (jfgShadowAtlas != nullptr) {
             descCommonSet->setTexture(descCommonSet->jfgShadowMap, jfgShadowAtlas.get(), RenderTextureLayout::DEPTH_READ, jfgShadowAtlasView.get());
         }
@@ -829,7 +843,10 @@ namespace RT64 {
         // ... and the same copy for fire (soft edges, heat haze), when there is any.
         const bool hifiFireWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (rt64_jfg_hifi_fire[0].load(std::memory_order_relaxed) > 0.5f) &&
             (rt64_jfg_hifi_fire_count.load(std::memory_order_relaxed) > 0);
-        const bool hifiPictureWanted = hifiWaterWanted || hifiFireWanted;
+        // ... and for the air, whose fog grid needs each pixel's distance.
+        const bool hifiAirWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (hifiAirPipeline != nullptr) && (hifiAirBuffer != nullptr) &&
+            (rt64_jfg_hifi_air[0].load(std::memory_order_relaxed) > 0.5f);
+        const bool hifiPictureWanted = hifiWaterWanted || hifiFireWanted || hifiAirWanted;
         const uint32_t SsaoMinDepthWrites = 12;
         const uint32_t sceneDrawCount = uint32_t(rasterScene.instanceIndices.size());
         uint32_t ssaoPosition = UINT32_MAX;
@@ -1498,6 +1515,23 @@ namespace RT64 {
             previousScissor = RenderRect();
             previousCallType = InstanceDrawCall::Type::Unknown;
         };
+        // JFG PORT: High Fidelity's air over the picture (HifiAir.hlsl), from the fog grid JfgFogCS.hlsl made before the frame.
+        auto submitHifiAir = [&]() {
+            if (!hifiAirWanted || (ssaoNear <= 0.0f)) {
+                return;
+            }
+
+            hifiAirAspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
+            interop::RasterParams airParams = {};
+            memcpy(&airParams.padding.x, &hifiAirAspect, sizeof(float));
+            worker->commandList->setPipeline(hifiAirPipeline);
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
+            worker->commandList->setGraphicsPushConstants(0, &airParams);
+            worker->commandList->drawInstanced(3, 1, 0, 0);
+            previousPipeline = nullptr;
+            previousScissor = RenderRect();
+            previousCallType = InstanceDrawCall::Type::Unknown;
+        };
         auto submitEffects = [&]() {
             if (hifiScene) {
                 submitHifiGrass();
@@ -1605,6 +1639,7 @@ namespace RT64 {
         }
 
         bool hifiLinear = hifiScene; // JFG PORT: up to the tone map; the HUD after it draws as it always did
+        bool hifiAirAfter = false; // JFG PORT: past the air over the solid scene: later draws take their own
         for (uint32_t i : drawOrder) {
             if (i == SsaoMarker) {
                 if (ssaoOn) {
@@ -1615,12 +1650,19 @@ namespace RT64 {
                     submitHifiWaterPicture();
                 }
 
+                if (hifiScene && hifiAirWanted) {
+                    switchToDepthRead();
+                    submitHifiAir();
+                    hifiAirAfter = true;
+                }
+
                 continue;
             }
             else if (i == EffectsMarker) {
                 switchToDepthRead();
                 submitEffects();
                 hifiLinear = false;
+                hifiAirAfter = false;
                 continue;
             }
 
@@ -1711,7 +1753,7 @@ namespace RT64 {
                 rasterParams.screenOffset = triangles.screenOffset;
                 rasterParams.padding.x = ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) ? RASTER_JFG_INDEXED : 0) |
                     (jfgDebugWorld ? RASTER_JFG_DEBUG_WORLD : 0) | (triangles.jfgLevel ? RASTER_JFG_LEVEL : 0) | (triangles.jfgUnlit ? RASTER_JFG_UNLIT : 0) |
-                    (jfgDebugNormal ? RASTER_JFG_DEBUG_NORMAL : 0) | (hifiLinear ? RASTER_JFG_LINEAR : 0) |
+                    (jfgDebugNormal ? RASTER_JFG_DEBUG_NORMAL : 0) | (hifiLinear ? RASTER_JFG_LINEAR : 0) | (hifiAirAfter ? RASTER_JFG_AIR : 0) |
                     (jfgDebugShadow ? RASTER_JFG_DEBUG_SHADOW : 0) | (jfgShadows << 16) | (jfgAmbient << 24); // JFG PORT: see RasterVS, RasterPS
                 rasterParams.padding.y = jfgPixelLights ? (jfgLightCount | (jfgRemoverCount << 16)) : 0; // JFG PORT: lights, then switched-off ones
                 memcpy(&rasterParams.padding.z, &jfgFacing, sizeof(float));
@@ -2420,6 +2462,7 @@ namespace RT64 {
         recordJfgShadows(worker); // JFG PORT: after the world positions and the uploads
         recordJfgScene(worker, outputBuffers); // JFG PORT: ... and the shadow casters for ray-traced shadows
         recordJfgProbes(worker, outputBuffers); // JFG PORT: ... and the indirect light's probes
+        recordJfgFog(worker); // JFG PORT: ... and High Fidelity's air
 
         if (!dynamicTextureBarrierVector.empty()) {
             worker->commandList->barriers(RenderBarrierStage::GRAPHICS_AND_COMPUTE, dynamicTextureBarrierVector);
@@ -2568,6 +2611,7 @@ namespace RT64 {
         hifiSkyCompositePipeline = rasterShaderUber->hifiSkyCompositePipeline.get();
         hifiWaterDepthPipeline = rasterShaderUber->hifiWaterDepthPipeline.get();
         hifiFirePipeline = rasterShaderUber->hifiFirePipeline.get();
+        hifiAirPipeline = rasterShaderUber->hifiAirPipeline.get();
         hifiMeasurePipeline = rasterShaderUber->hifiMeasurePipeline.get();
         hifiExposePipeline = rasterShaderUber->hifiExposePipeline.get();
         hifiTonemapPipeline = rasterShaderUber->hifiTonemapPipeline.get();
@@ -2758,6 +2802,66 @@ namespace RT64 {
                         jfgCallBounds(call, jfgZMin, jfgZMax);
                     }
                 }
+            }
+        }
+
+        // JFG PORT: the level's own fog, for High Fidelity's air: the first depth-writing level draw that the game fogs (its fog colour,
+        // and the distances where its fog starts and is full, from the RSP's fog multiplier and offset with the game's near and far
+        // planes, 10 and 15000, as RSPProcessCS applies them). Also the lowest ground, where the air starts thinning upwards.
+        if (jfgPairHasLevel) {
+            bool fogFound = false;
+            for (uint32_t pr = 0; (pr < fbPair.projectionCount) && !fogFound; pr++) {
+                const Projection &proj = fbPair.projections[pr];
+                for (uint32_t d = 0; (d < proj.gameCallCount) && !fogFound; d++) {
+                    const GameCall &call = proj.gameCalls[d];
+                    if (!call.callDesc.jfgLevel || !call.shaderDesc.otherMode.zUpd() || (call.callDesc.triangleCount == 0)) {
+                        continue;
+                    }
+
+                    const uint32_t f = call.meshDesc.faceIndicesStart;
+                    if (f >= drawData.faceIndices.size()) {
+                        continue;
+                    }
+
+                    const uint32_t v = drawData.faceIndices[f];
+                    if ((v >= drawData.fogIndices.size()) || (drawData.fogIndices[v] == 0) || ((drawData.fogIndices[v] - 1U) >= drawData.rspFog.size())) {
+                        continue;
+                    }
+
+                    const interop::RSPFog fog = drawData.rspFog[drawData.fogIndices[v] - 1U];
+                    if (std::fabs(float(fog.mul)) < 1e-3f) {
+                        continue;
+                    }
+
+                    const float n = 10.0f, farZ = 15000.0f;
+                    auto distanceAt = [&](float zw) {
+                        const float ndc = std::clamp(zw, -0.999f, 0.9999f);
+                        return (2.0f * n * farZ) / ((farZ + n) - ndc * (farZ - n));
+                    };
+
+                    const float startZW = -float(fog.offset) / float(fog.mul), endZW = (255.0f - float(fog.offset)) / float(fog.mul);
+                    rt64_jfg_level_fog[0].store(distanceAt(startZW), std::memory_order_relaxed);
+                    rt64_jfg_level_fog[1].store(distanceAt(endZW), std::memory_order_relaxed);
+                    rt64_jfg_level_fog[2].store(float(call.callDesc.rdpParams.fogColor.x), std::memory_order_relaxed);
+                    rt64_jfg_level_fog[3].store(float(call.callDesc.rdpParams.fogColor.y), std::memory_order_relaxed);
+                    rt64_jfg_level_fog[4].store(float(call.callDesc.rdpParams.fogColor.z), std::memory_order_relaxed);
+                    rt64_jfg_level_fog[5].store(1.0f, std::memory_order_relaxed);
+                    fogFound = true;
+                    static const bool airLog = std::getenv("JFG_HIFI_AIR_LOG") != nullptr;
+                    static uint32_t airLogTick = 0;
+                    if (airLog && ((++airLogTick % 120) == 1)) {
+                        fprintf(stderr, "[air] level fog mul %.1f offset %.1f: from %.0f to %.0f units, colour %.2f %.2f %.2f; lowest ground %.0f\n", float(fog.mul), float(fog.offset),
+                            distanceAt(startZW), distanceAt(endZW), float(call.callDesc.rdpParams.fogColor.x), float(call.callDesc.rdpParams.fogColor.y), float(call.callDesc.rdpParams.fogColor.z), jfgZMin[1]);
+                    }
+                }
+            }
+
+            if (!fogFound) {
+                rt64_jfg_level_fog[5].store(0.0f, std::memory_order_relaxed);
+            }
+
+            if (jfgZMin[1] < jfgZMax[1]) {
+                rt64_jfg_hifi_air_ground.store(jfgZMin[1], std::memory_order_relaxed);
             }
         }
 
@@ -3687,6 +3791,26 @@ namespace RT64 {
                 }
             }
         }
+        {
+            // JFG PORT: High Fidelity's air, from the level's own fog: as thick at the ground as makes about nine tenths of the view
+            // gone where the game's fog is full (a little air when the level has none), in its colour, thinning with height.
+            auto airParam = [](int i) { return rt64_jfg_hifi_air[i].load(std::memory_order_relaxed); };
+            const bool levelFog = rt64_jfg_level_fog[5].load(std::memory_order_relaxed) > 0.5f;
+            const float fogStart = rt64_jfg_level_fog[0].load(std::memory_order_relaxed);
+            const float fogEnd = rt64_jfg_level_fog[1].load(std::memory_order_relaxed);
+            const float reach = std::clamp(airParam(5), 500.0f, 15000.0f);
+            const float baseDensity = std::max((levelFog && (fogEnd > fogStart) && (fogEnd > 50.0f)) ? (0.693f / std::max((fogStart + fogEnd) * 0.5f, 200.0f)) : 0.0f, 1.0f / 20000.0f); // half the view gone where the game's fog is half way; at least a faint haze
+            static const char *const hifiAirEnv = getenv("JFG_HIFI_AIR");
+            static const char *const hifiAirDebugEnv = getenv("JFG_HIFI_AIR_DEBUG");
+            const bool airOn = (airParam(0) > 0.5f) && ((hifiAirEnv == nullptr) || (atoi(hifiAirEnv) != 0)) &&
+                (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0);
+            frame.hifi15 = { airOn ? 1.0f : 0.0f, baseDensity * airParam(1), std::max(airParam(2), 10.0f), rt64_jfg_hifi_air_ground.load(std::memory_order_relaxed) };
+            auto fogLinear = [](float c) { return powf(std::clamp(c, 0.0f, 1.0f), 2.2f); };
+            frame.hifi16 = { fogLinear(rt64_jfg_level_fog[2].load(std::memory_order_relaxed)), fogLinear(rt64_jfg_level_fog[3].load(std::memory_order_relaxed)),
+                fogLinear(rt64_jfg_level_fog[4].load(std::memory_order_relaxed)), airParam(3) };
+            frame.hifi17 = { std::clamp(airParam(4), 0.0f, 0.9f), reach, airParam(6), airOn ? 1.0f : 0.0f };
+            frame.hifi18 = { levelFog ? fogStart : 0.0f, levelFog ? fogEnd : 0.0f, (hifiAirDebugEnv != nullptr) ? float(atof(hifiAirDebugEnv)) : 0.0f, 0.0f };
+        }
         if (hifiSkyOn) {
             // The sky light takes its colour from this sky: blue by day, grey under cloud, dim as the sun goes down.
             const float day = std::clamp((float(sunDir.y) + 0.1f) / 0.4f, 0.05f, 1.0f);
@@ -3741,6 +3865,7 @@ namespace RT64 {
             jfgFrameData[0].reflect.w = ((jfgReflectPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi12.w = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
+            jfgFrameData[0].hifi18.w = hifiAirReady() ? 1.0f : 0.0f; // recordJfgFog fills the grid before this frame draws
         }
         else {
             jfgFrameData[0].reflect.w = 0.0f;
@@ -4334,6 +4459,57 @@ namespace RT64 {
         worker->commandList->setComputeDescriptorSet(jfgProbeSet->get(), 0);
         worker->commandList->dispatch(JFG_PROBES_X * JFG_PROBES_Y * JFG_PROBES_Z, 1, 1);
         worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderBufferBarrier(jfgProbeBuffer.get(), RenderBufferAccess::READ));
+    }
+
+    // JFG PORT: High Fidelity's air: every column of the fog grid in front of the camera gathers the light the air scatters
+    // towards the camera, cell by cell from near to far, with a ray towards the sun in each (JfgFogCS.hlsl). The picture then
+    // reads it at each pixel's distance (HifiAir.hlsl).
+    bool FramebufferRenderer::hifiAirReady() const {
+        return (hifiAirBuffer != nullptr) && (hifiAirSet != nullptr) && (shaderLibrary->jfgFog.pipeline != nullptr) && jfgFrameHasCamera &&
+            !jfgFrameData.empty() && (float(jfgFrameData[0].hifi15.x) > 0.5f) && (float(jfgFrameData[0].reflect.z) > 0.0f) &&
+            ((jfgRayFrame && (jfgTopAS != nullptr)) || hifiAirRaysSeen);
+    }
+
+    void FramebufferRenderer::recordJfgFog(RenderWorker *worker) {
+        static const bool airLog = std::getenv("JFG_HIFI_AIR_LOG") != nullptr;
+        static uint32_t airLogTick = 0;
+        if (airLog && ((++airLogTick % 300) == 1)) {
+            fprintf(stderr, "[air] grid %d set %d pipeline %d apply %d camera %d frame %d on %.0f tan %.3f rays %d scene %d seen %d\n", int(hifiAirBuffer != nullptr), int(hifiAirSet != nullptr),
+                int(shaderLibrary->jfgFog.pipeline != nullptr), int(hifiAirPipeline != nullptr), int(jfgFrameHasCamera), int(!jfgFrameData.empty()), jfgFrameData.empty() ? -1.0f : float(jfgFrameData[0].hifi15.x),
+                jfgFrameData.empty() ? -1.0f : float(jfgFrameData[0].reflect.z), int(jfgRayFrame), int(jfgTopAS != nullptr), int(hifiAirRaysSeen));
+        }
+
+        if (!hifiAirReady()) {
+            return;
+        }
+
+        const bool rays = jfgRayFrame && (jfgTopAS != nullptr);
+        if (rays) {
+            hifiAirSet->setAccelerationStructure(hifiAirSet->scene, jfgTopAS.get());
+        }
+        else if (!hifiAirRaysSeen) {
+            return; // the layout needs a scene: without ray tracing, never set one yet, the air waits
+        }
+
+        hifiAirRaysSeen = true;
+        hifiAirSet->setBuffer(hifiAirSet->frame, jfgFrameBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgFrame)));
+        hifiAirSet->setBuffer(hifiAirSet->fog, hifiAirBuffer.get(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
+        hifiAirSet->setBuffer(hifiAirSet->lights, jfgLightsBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgLight)));
+        struct {
+            uint32_t width, height, depth, flags;
+            float aspect;
+            uint32_t lightCount;
+            uint32_t pad;
+            uint32_t frame;
+        } cb = { HifiAirWidth, HifiAirHeight, HifiAirDepth, rays ? 1U : 0U, hifiAirAspect, jfgLightCount, 0, hifiAirFrame++ };
+
+        worker->commandList->barriers(RenderBarrierStage::COMPUTE, RenderBufferBarrier(hifiAirBuffer.get(), RenderBufferAccess::WRITE));
+        worker->commandList->setPipeline(shaderLibrary->jfgFog.pipeline.get());
+        worker->commandList->setComputePipelineLayout(shaderLibrary->jfgFog.pipelineLayout.get());
+        worker->commandList->setComputePushConstants(0, &cb);
+        worker->commandList->setComputeDescriptorSet(hifiAirSet->get(), 0);
+        worker->commandList->dispatch((HifiAirWidth * HifiAirHeight + 63) / 64, 1, 1);
+        worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderBufferBarrier(hifiAirBuffer.get(), RenderBufferAccess::READ));
     }
 
     void FramebufferRenderer::recordJfgShadows(RenderWorker *worker) {

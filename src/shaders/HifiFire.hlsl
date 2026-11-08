@@ -15,6 +15,9 @@
 [[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
 StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
 Texture2D<float4> jfgWaterPicture : register(t82, space0); // the scene before see-through draws; alpha = distance along the view
+StructuredBuffer<float4> jfgFog : register(t83, space0); // High Fidelity's air (JfgAir.hlsli)
+
+#include "JfgAir.hlsli"
 
 #define EMBERS 64
 #define PUFFS 32
@@ -169,7 +172,8 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
     if (kind.x < 0.5f) {
         // An ember: a hot point with a soft glow.
         const float core = exp(-r2 * 5.0f);
-        return float4(color.rgb * core, 0.0f);
+        const float4 air = jfgAirAt(pos.xy, float2(width, height), depth, f);
+        return float4(color.rgb * core * air.a, 0.0f);
     }
     else if (kind.x < 2.5f) {
         // Smoke: a soft, lumpy puff, fading where it meets the ground and close to the camera.
@@ -183,7 +187,8 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
         const float soft = saturate((sceneDepth - depth) / max(30.0f * f.hifi13.w, 0.01f));
         const float nearFade = saturate((depth - 25.0f) / 60.0f);
         const float alpha = saturate(color.a * shape * ((f.hifi13.w > 0.0f) ? soft : 1.0f) * nearFade);
-        return float4(color.rgb * alpha, alpha);
+        const float4 air = jfgAirAt(pos.xy, float2(width, height), depth, f);
+        return float4((color.rgb * air.a + air.rgb) * alpha, alpha);
     }
     else {
         // Heat haze: what is behind, shifted by rising wobbles, strongest in the middle and fading out at the edges and over

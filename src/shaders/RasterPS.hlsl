@@ -68,6 +68,7 @@ float jfgMapLod(float2 duvdx, float2 duvdy, GPUTile base, uint index, RDPTile rd
 
 // JFG PORT: the scene under High Fidelity's water, each pixel's distance in alpha (FramebufferRenderer submitHifiWaterPicture).
 Texture2D<float4> jfgWaterPicture : register(t82, space0);
+StructuredBuffer<float4> jfgFog : register(t83, space0); // JFG PORT: High Fidelity's air (JfgAir.hlsli)
 
 #ifdef JFG_RAY_QUERY
 // JFG PORT: ray-traced shadows (FramebufferRenderer::recordJfgScene): the frame's shadow casters in the world, the level
@@ -650,6 +651,8 @@ void jfgHifiFlame(inout float3 color, inout float alpha, float3 world, float2 pi
         alpha *= saturate((behind - here) / (14.0f * f.hifi13.w));
     }
 }
+
+#include "JfgAir.hlsli"
 
 float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
     const JfgFrame f = jfgFrame[0];
@@ -1384,6 +1387,10 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     blInputs.blendColor = instanceRDPParams[instanceIndex].blendColor;
     blInputs.fogColor = instanceRDPParams[instanceIndex].fogColor;
     blInputs.shadeAlpha = shadeColor.a;
+    // JFG PORT: High Fidelity's air takes the place of the game's fog (its fog cycle blends the fog colour by the shade's alpha).
+    if (((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && (jfgFrame[0].hifi17.w > 0.5f) && (jfgFrame[0].hifi18.w > 0.5f) && Blender::usesStandardFogCycle(otherMode)) {
+        blInputs.shadeAlpha = 0.0f;
+    }
     resultColor = Blender::run(otherMode, rp.flags, blInputs, combinerColor, false);
     if (!jfgPbr) {
         resultColor.rgb += jfgSpecular; // JFG PORT: shine goes on top of the texture, not into it
@@ -1535,6 +1542,15 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             // It replaces what is behind it with the copy of the scene it read, so it covers fully; the game's colour is its tint.
             resultColor.rgb = jfgHifiWater(vertexWorldPos.xyz, vertexPosition.xy, resultColor.rgb);
             resultAlpha.a = 1.0f;
+        }
+
+        // JFG PORT: High Fidelity's air on what is drawn after the solid scene got its own: at this surface's distance.
+        if (((gConstants.padding.x & RASTER_JFG_AIR) != 0) && (vertexWorldPos.w > 0.5f)) {
+            uint airWidth, airHeight;
+            jfgWaterPicture.GetDimensions(airWidth, airHeight);
+            const float airDistance = jfgWaterProject(vertexWorldPos.xyz, float(airWidth) / float(airHeight), jfgFrame[0]).z;
+            const float4 air = jfgAirAt(vertexPosition.xy, float2(airWidth, airHeight), airDistance, jfgFrame[0]);
+            resultColor.rgb = resultColor.rgb * air.a + air.rgb;
         }
     }
 

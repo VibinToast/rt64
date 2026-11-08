@@ -162,6 +162,7 @@ namespace RT64 {
         uint32_t jfgPicture;
         uint32_t jfgGrass;
         uint32_t jfgWaterPicture;
+        uint32_t jfgFog;
         uint32_t jfgSceneIndices;
         uint32_t jfgCutTiles;
         uint32_t jfgSceneTexcoords;
@@ -256,6 +257,7 @@ namespace RT64 {
             jfgScenePositions = raytracing ? builder.addByteAddressBuffer(80) : 0;
             jfgGrass = builder.addStructuredBuffer(81); // High Fidelity's blades (HifiGrass.hlsl)
             jfgWaterPicture = builder.addTexture(82); // the scene under High Fidelity's water, its depth in alpha (RasterPS)
+            jfgFog = builder.addStructuredBuffer(83); // High Fidelity's air: the fog grid, light and what's left of the view (JfgFogCS.hlsl)
             gLinearWrapWrapSampler = builder.addImmutableSampler(7, samplerLibrary.linear.wrapWrap.get());
             gLinearWrapMirrorSampler = builder.addImmutableSampler(8, samplerLibrary.linear.wrapMirror.get());
             gLinearWrapClampSampler = builder.addImmutableSampler(9, samplerLibrary.linear.wrapClamp.get());
@@ -541,6 +543,27 @@ namespace RT64 {
     };
 
     // JFG PORT: the ray-traced indirect light's probe update (JfgProbeCS.hlsl).
+    // JFG PORT: High Fidelity's air (JfgFogCS.hlsl): the fog grid in front of the camera.
+    struct JfgFogDescriptorSet : RenderDescriptorSetBase {
+        uint32_t scene;
+        uint32_t frame;
+        uint32_t fog;
+        uint32_t lights;
+
+        JfgFogDescriptorSet(RenderDevice *device = nullptr) {
+            builder.begin();
+            scene = builder.addAccelerationStructure(1);
+            frame = builder.addStructuredBuffer(2);
+            fog = builder.addReadWriteStructuredBuffer(3);
+            lights = builder.addStructuredBuffer(4);
+            builder.end();
+
+            if (device != nullptr) {
+                create(device);
+            }
+        }
+    };
+
     struct JfgProbeDescriptorSet : RenderDescriptorSetBase {
         uint32_t scene;
         uint32_t lights;

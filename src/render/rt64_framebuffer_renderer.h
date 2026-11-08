@@ -114,6 +114,13 @@ namespace RT64 {
         RenderPipeline *hifiSkyCompositePipeline = nullptr;
         RenderPipeline *hifiWaterDepthPipeline = nullptr;
         RenderPipeline *hifiFirePipeline = nullptr; // JFG PORT: embers, smoke and heat haze (HifiFire.hlsl)
+        RenderPipeline *hifiAirPipeline = nullptr; // JFG PORT: the air over the picture (HifiAir.hlsl)
+        static const uint32_t HifiAirWidth = 160, HifiAirHeight = 90, HifiAirDepth = 64; // the fog grid (JfgFogCS.hlsl)
+        std::unique_ptr<RenderBuffer> hifiAirBuffer; // its cells: light the air adds on the way (rgb), what's left of the view (a)
+        std::unique_ptr<JfgFogDescriptorSet> hifiAirSet;
+        uint32_t hifiAirFrame = 0;
+        bool hifiAirRaysSeen = false;
+        float hifiAirAspect = 16.0f / 9.0f;
         static const uint32_t HifiFireQuadsPerFire = 97; // 64 embers, 32 smoke puffs, 1 haze (as in HifiFire.hlsl)
         RenderPipeline *hifiMeasurePipeline = nullptr; // JFG PORT: High Fidelity, bloom layout
         RenderPipeline *hifiExposePipeline = nullptr;
@@ -154,6 +161,8 @@ namespace RT64 {
         uint32_t jfgViewTransforms = UINT32_MAX;
         float jfgFrameWeight = 1.0f;
         std::unique_ptr<RenderBuffer> jfgProbeBuffer; // the indirect light's probes (recordJfgProbes)
+        void recordJfgFog(RenderWorker *worker); // JFG PORT: High Fidelity's air (JfgFogCS.hlsl)
+        bool hifiAirReady() const; // ... when it can be made this frame
         std::unique_ptr<JfgProbeDescriptorSet> jfgProbeSet;
         uint32_t jfgProbeFrame = 0;
         float jfgViewTanHalfFovY = 0.0f; // the level camera's (endFramebuffers)

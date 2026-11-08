@@ -44,6 +44,7 @@ namespace RT64 {
         ShaderRecord rspModify;
         ShaderRecord rspProcess;
         ShaderRecord jfgProbe; // JFG PORT: the ray-traced indirect light's probes (when the device has inline ray queries)
+        ShaderRecord jfgFog; // JFG PORT: High Fidelity's air, the fog grid (JfgFogCS.hlsl; inline ray queries too)
         ShaderRecord rspSmoothNormal;
         ShaderRecord rspVertexTestZ;
         ShaderRecord rspVertexTestZMS;
