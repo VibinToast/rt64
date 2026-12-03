@@ -32,6 +32,8 @@
 #include "shaders/HifiGrassPS.hlsl.spirv.h"
 #include "shaders/HifiFireVS.hlsl.spirv.h"
 #include "shaders/HifiFirePS.hlsl.spirv.h"
+#include "shaders/HifiSprayVS.hlsl.spirv.h"
+#include "shaders/HifiSprayPS.hlsl.spirv.h"
 #include "shaders/HifiAirVS.hlsl.spirv.h"
 #include "shaders/HifiAirPS.hlsl.spirv.h"
 #include "shaders/HifiRainVS.hlsl.spirv.h"
@@ -75,6 +77,8 @@
 #   include "shaders/HifiGrassPS.hlsl.dxil.h"
 #   include "shaders/HifiFireVS.hlsl.dxil.h"
 #   include "shaders/HifiFirePS.hlsl.dxil.h"
+#   include "shaders/HifiSprayVS.hlsl.dxil.h"
+#   include "shaders/HifiSprayPS.hlsl.dxil.h"
 #   include "shaders/HifiAirVS.hlsl.dxil.h"
 #   include "shaders/HifiAirPS.hlsl.dxil.h"
 #   include "shaders/HifiRainVS.hlsl.dxil.h"
@@ -117,6 +121,8 @@
 #   include "shaders/HifiGrassPS.hlsl.metal.h"
 #   include "shaders/HifiFireVS.hlsl.metal.h"
 #   include "shaders/HifiFirePS.hlsl.metal.h"
+#   include "shaders/HifiSprayVS.hlsl.metal.h"
+#   include "shaders/HifiSprayPS.hlsl.metal.h"
 #   include "shaders/HifiAirVS.hlsl.metal.h"
 #   include "shaders/HifiAirPS.hlsl.metal.h"
 #   include "shaders/HifiRainVS.hlsl.metal.h"
@@ -884,6 +890,57 @@ namespace RT64 {
                 fireDesc.vertexShader = fireVS.get();
                 fireDesc.pixelShader = firePS.get();
                 hifiFirePipeline = device->createGraphicsPipeline(fireDesc);
+            }
+        }
+
+        // JFG PORT: High Fidelity's spray over the water (HifiSpray.hlsl): as the fire's embers and smoke are drawn, premultiplied,
+        // tested against the depth buffer without writing it, no vertex buffers.
+        {
+            std::unique_ptr<RenderShader> sprayVS, sprayPS;
+            switch (shaderFormat) {
+#   ifdef _WIN32
+            case RenderShaderFormat::DXIL:
+                sprayVS = device->createShader(HifiSprayVSBlobDXIL, std::size(HifiSprayVSBlobDXIL), "VSMain", shaderFormat);
+                sprayPS = device->createShader(HifiSprayPSBlobDXIL, std::size(HifiSprayPSBlobDXIL), "PSMain", shaderFormat);
+                break;
+#   endif
+            case RenderShaderFormat::SPIRV:
+                sprayVS = device->createShader(HifiSprayVSBlobSPIRV, std::size(HifiSprayVSBlobSPIRV), "VSMain", shaderFormat);
+                sprayPS = device->createShader(HifiSprayPSBlobSPIRV, std::size(HifiSprayPSBlobSPIRV), "PSMain", shaderFormat);
+                break;
+#   ifdef __APPLE__
+            case RenderShaderFormat::METAL:
+                sprayVS = device->createShader(HifiSprayVSBlobMSL, std::size(HifiSprayVSBlobMSL), "VSMain", shaderFormat);
+                sprayPS = device->createShader(HifiSprayPSBlobMSL, std::size(HifiSprayPSBlobMSL), "PSMain", shaderFormat);
+                break;
+#   endif
+            default:
+                break;
+            }
+
+            if ((sprayVS != nullptr) && (sprayPS != nullptr)) {
+                RenderGraphicsPipelineDesc sprayDesc;
+                RenderBlendDesc &sprayBlend = sprayDesc.renderTargetBlend[0];
+                sprayBlend.blendEnabled = true;
+                sprayBlend.srcBlend = RenderBlend::ONE;
+                sprayBlend.dstBlend = RenderBlend::INV_SRC_ALPHA;
+                sprayBlend.blendOp = RenderBlendOperation::ADD;
+                sprayBlend.srcBlendAlpha = RenderBlend::ZERO;
+                sprayBlend.dstBlendAlpha = RenderBlend::ONE;
+                sprayBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                sprayDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                sprayDesc.renderTargetCount = 1;
+                sprayDesc.cullMode = RenderCullMode::NONE;
+                sprayDesc.depthEnabled = true;
+                sprayDesc.depthWriteEnabled = false;
+                sprayDesc.depthFunction = RenderComparisonFunction::LESS_EQUAL;
+                sprayDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+                sprayDesc.multisampling = multisampling;
+                sprayDesc.pipelineLayout = pipelineLayout.get();
+                sprayDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+                sprayDesc.vertexShader = sprayVS.get();
+                sprayDesc.pixelShader = sprayPS.get();
+                hifiSprayPipeline = device->createGraphicsPipeline(sprayDesc);
             }
         }
 

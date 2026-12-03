@@ -1544,6 +1544,26 @@ namespace RT64 {
             previousScissor = RenderRect();
             previousCallType = InstanceDrawCall::Type::Unknown;
         };
+        // JFG PORT: High Fidelity's spray over the water (HifiSpray.hlsl): drops and mist where something disturbed it.
+        auto submitHifiSpray = [&]() {
+            if ((hifiSprayPipeline == nullptr) || !hifiWaterWanted || (hifiSprayRings == 0) || (ssaoNear <= 0.0f)) {
+                return;
+            }
+
+            interop::RasterParams sprayParams = {};
+            const float aspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
+            memcpy(&sprayParams.padding.x, &aspect, sizeof(float));
+            memcpy(&sprayParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
+            sprayParams.screenScale.x = ssaoNear;
+            sprayParams.screenScale.y = ssaoFar;
+            worker->commandList->setPipeline(hifiSprayPipeline);
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
+            worker->commandList->setGraphicsPushConstants(0, &sprayParams);
+            worker->commandList->drawInstanced(hifiSprayRings * HifiSprayQuadsPerRing * 6, 1, 0, 0);
+            previousPipeline = nullptr;
+            previousScissor = RenderRect();
+            previousCallType = InstanceDrawCall::Type::Unknown;
+        };
         // JFG PORT: High Fidelity's air over the picture (HifiAir.hlsl), from the fog grid JfgFogCS.hlsl made before the frame.
         auto submitHifiAir = [&]() {
             if (!hifiAirWanted || (ssaoNear <= 0.0f)) {
@@ -1586,6 +1606,7 @@ namespace RT64 {
             if (hifiScene) {
                 submitHifiGrass();
                 submitHifiFire();
+                submitHifiSpray();
                 submitHifiRain();
             }
 
@@ -2662,6 +2683,7 @@ namespace RT64 {
         hifiSkyCompositePipeline = rasterShaderUber->hifiSkyCompositePipeline.get();
         hifiWaterDepthPipeline = rasterShaderUber->hifiWaterDepthPipeline.get();
         hifiFirePipeline = rasterShaderUber->hifiFirePipeline.get();
+        hifiSprayPipeline = rasterShaderUber->hifiSprayPipeline.get();
         hifiAirPipeline = rasterShaderUber->hifiAirPipeline.get();
         hifiRainPipeline = rasterShaderUber->hifiRainPipeline.get();
         hifiRainRayPipeline = rasterShaderUber->hifiRainRayPipeline.get();
@@ -3845,6 +3867,7 @@ namespace RT64 {
             }
 
             frame.hifi21 = { float(used), hifiWaterParam(13), 0.0f, 0.0f };
+            hifiSprayRings = (hifiWaterParam(13) > 0.0f) ? used : 0;
         }
         {
             // JFG PORT: High Fidelity's fires and how bright each is now: a slow sway and quicker flutters, the same for its
