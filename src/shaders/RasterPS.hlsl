@@ -840,6 +840,47 @@ float2 jfgRainRings(float2 xz, float t) {
     return slope;
 }
 
+// Rings spreading over the water from where something disturbed it (jfgFrame's ripples: a character's step through it, a
+// landing in it, from the port): the slope they give the surface at p, for its normal, and how much splash foam lies there.
+// Each ring is a front moving outwards with a few lower crests behind it; it widens, flattens and lengthens as it goes, as
+// ripples do, and is gone after about three seconds.
+float2 jfgWaterRings(float3 p, float footprint, JfgFrame f, out float splash) {
+    splash = 0.0f;
+    float2 slope = float2(0.0f, 0.0f);
+    const uint count = min(uint(f.hifi21.x), uint(JFG_RIPPLES));
+    for (uint i = 0; i < count; i++) {
+        const float4 ring = jfgFrame[0].ripples[i]; // read from the buffer, not from a copy of the whole frame
+        // On this water: another pool above or below keeps its own.
+        if (abs(ring.y - p.y) > 12.0f) {
+            continue;
+        }
+
+        const float age = ring.w;
+        const float2 away = p.xz - ring.xz;
+        const float r = length(away);
+        const float front = 1.5f + 24.0f * age;
+        const float width = 2.0f + 3.2f * age;
+        const float behind = (r - front) / width; // 0 at the front, negative inside it
+        if ((behind > 2.2f) || (behind < -4.0f)) {
+            continue;
+        }
+
+        const float4 row = jfgFrame[0].rippleStrength[i / 4];
+        const uint c = i % 4;
+        const float strength = (c == 0) ? row.x : ((c == 1) ? row.y : ((c == 2) ? row.z : row.w));
+        // A sharp leading edge, a longer tail of crests left behind it.
+        const float envelope = (behind > 0.0f) ? exp(-behind * behind * 2.2f) : exp(-behind * behind * 0.4f);
+        const float fade = saturate(age * 10.0f) * exp(-age * 1.15f) / sqrt(1.0f + front * 0.1f);
+        const float wave = sin((r - front) * (1.5f / (1.0f + 0.3f * age)));
+        slope += (away / max(r, 0.5f)) * (wave * envelope * fade * strength * smoothstep(0.0f, 1.5f, r));
+        // Where something came down hard the water is white for a moment, out to the ring it threw up.
+        splash += saturate((strength - 1.2f) * 1.5f) * saturate(1.0f - age / 0.8f) * saturate(1.0f - r / (5.0f + front));
+    }
+
+    // Not where a pixel covers more water than a crest is long: they would only flicker.
+    return slope * (0.42f * f.hifi21.y * (1.0f - smoothstep(1.5f, 4.5f, footprint)));
+}
+
 // The sky a mirror shows where its ray gets out (linear light): paler towards the horizon, and the clouds the sky has
 // over that way, from the same weather the sky pass draws them from.
 float3 jfgWaterSky(float3 p, float3 dir, float3 skyLight, float3 sunLight, JfgFrame f) {
@@ -886,7 +927,10 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 waves = jfgWaterWaves(p.xz, footprint, f);
     const float2 rings = (f.hifi19.x > 0.0f) ? jfgRainRings(p.xz, f.hifi4.x) * saturate(f.hifi19.x * 2.0f) * 0.35f * near : 0.0f; // rain on it
     const float tilt = f.hifi9.y * lerp(0.6f, 2.0f, near);
-    const float3 n = normalize(float3(-waves.y * tilt - rings.x, 1.0f, -waves.z * tilt - rings.y));
+    // ... and the rings characters leave in it.
+    float splash = 0.0f;
+    const float2 wading = ((f.hifi21.x > 0.5f) && (f.hifi21.y > 0.0f)) ? jfgWaterRings(p, footprint, f, splash) : float2(0.0f, 0.0f);
+    const float3 n = normalize(float3(-waves.y * tilt - rings.x - wading.x, 1.0f, -waves.z * tilt - rings.y - wading.y));
     if ((f.hifi12.y > 6.5f) && (f.hifi12.y < 7.5f)) {
         return float3(n.x * 2.0f + 0.5f, n.y, n.z * 2.0f + 0.5f) * 0.3f;
     }
@@ -1010,6 +1054,13 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         const float edge = 1.0f - saturate(depth / (4.0f * f.hifi11.z));
         const float foam = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
         result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f, foam * 0.7f);
+    }
+
+    // ... and where something just came down into the water (jfgWaterRings), breaking up as it fades.
+    if (splash > 0.0f) {
+        const float churn = jfgWaterNoise(p.xz / 1.6f + f.hifi4.x * 1.3f) * 0.6f + jfgWaterNoise(p.xz / 0.6f - f.hifi4.x * 2.1f) * 0.4f;
+        const float white = saturate(splash) * smoothstep(0.75f - saturate(splash) * 0.6f, 0.95f - saturate(splash) * 0.5f, churn);
+        result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.95f, white * 0.8f);
     }
 
     // Sun glints: far brighter than white, so bloom takes them. Sparkles around the sun's reflection, not one blob sliding over

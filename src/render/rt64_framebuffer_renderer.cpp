@@ -102,8 +102,28 @@ void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std:
     rt64_jfg_grass_thick = std::unordered_set<uint64_t>(alwaysThick.begin(), alwaysThick.end());
 }
 
-// High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints.
-std::atomic<float> rt64_jfg_hifi_water[13] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+// High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints,
+// characters' rings.
+std::atomic<float> rt64_jfg_hifi_water[14] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+// ... how many scenes were drawn with it (while that keeps counting, the port leaves out the game's own ripple sprites: the
+// water shows rings itself). A count, not a flag: a game frame's side tasks have no such scene and would clear a flag,
+std::atomic<uint32_t> rt64_jfg_hifi_water_scenes{ 0 };
+// ... and what disturbed it lately, from the port (the game's thread): a character's step through it, a landing in it. The
+// newest JFG_RIPPLES are kept; each frame takes those still young enough to show, with their age (endFramebuffers' frame).
+struct JfgRipple {
+    float x, y, z, strength;
+    std::chrono::steady_clock::time_point born;
+};
+static const float JfgRippleLife = 3.2f; // seconds: RasterPS's rings have faded out by then
+static std::mutex rt64_jfg_ripple_mutex;
+static JfgRipple rt64_jfg_ripples[JFG_RIPPLES];
+static uint32_t rt64_jfg_ripple_count = 0; // ever added
+
+void rt64_jfg_hifi_ripple(float x, float y, float z, float strength) {
+    std::lock_guard<std::mutex> lock(rt64_jfg_ripple_mutex);
+    rt64_jfg_ripples[rt64_jfg_ripple_count % JFG_RIPPLES] = { x, y, z, strength, std::chrono::steady_clock::now() };
+    rt64_jfg_ripple_count++;
+}
 // High Fidelity's fire: on, flame glow, flame motion, soft edges, embers, smoke, heat haze, flicker; and the fires the port
 // found (flickering warm lights): x, y, z, brightness against average.
 // High Fidelity's air: on, amount, how fast it thins with height (units), sun shafts, forward lean (g), the fog grid's reach
@@ -996,6 +1016,7 @@ namespace RT64 {
         // JFG PORT: High Fidelity's water covers what is behind it with its copy of the scene, which has only solid things in it. So
         // right after that copy: the see-through draws drawn before the water (a fish's fins, shots) would be painted over.
         if (hifiScene && hifiWaterWanted) {
+            rt64_jfg_hifi_water_scenes.fetch_add(1, std::memory_order_relaxed);
             auto markerAt = std::find(drawOrder.begin(), drawOrder.end(), SsaoMarker);
             if (markerAt != drawOrder.end()) {
                 auto rangeEnd = std::find(markerAt, drawOrder.end(), EffectsMarker);
@@ -3798,6 +3819,33 @@ namespace RT64 {
         frame.hifi11 = { hifiWaterParam(8), hifiWaterParam(9), hifiWaterParam(10), hifiWaterParam(11) };
         static const char *const hifiWaterDebugEnv = getenv("JFG_HIFI_WATER_DEBUG"); // 1: what's under the water, 2: its depth, 3: the water's body, 4: what it mirrors, 5: how much it mirrors
         frame.hifi12 = { hifiWaterParam(12), (hifiWaterDebugEnv != nullptr) ? float(atof(hifiWaterDebugEnv)) : 0.0f, jfgRayFrame ? 1.0f : 0.0f, 0.0f };
+        {
+            // The water's rings: by real time, not High Fidelity's clock, so they spread on in-between frames and while that
+            // clock is held for a capture.
+            std::lock_guard<std::mutex> lock(rt64_jfg_ripple_mutex);
+            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+            float strengths[JFG_RIPPLES] = {};
+            uint32_t used = 0;
+            for (uint32_t i = 0; i < std::min(rt64_jfg_ripple_count, uint32_t(JFG_RIPPLES)); i++) {
+                const JfgRipple &r = rt64_jfg_ripples[i];
+                const float age = std::chrono::duration<float>(now - r.born).count();
+                if ((age >= 0.0f) && (age < JfgRippleLife)) {
+                    frame.ripples[used] = { r.x, r.y, r.z, age };
+                    strengths[used] = r.strength;
+                    used++;
+                }
+            }
+
+            for (uint32_t i = used; i < JFG_RIPPLES; i++) {
+                frame.ripples[i] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            }
+
+            for (uint32_t i = 0; i < JFG_RIPPLES / 4; i++) {
+                frame.rippleStrength[i] = { strengths[i * 4], strengths[i * 4 + 1], strengths[i * 4 + 2], strengths[i * 4 + 3] };
+            }
+
+            frame.hifi21 = { float(used), hifiWaterParam(13), 0.0f, 0.0f };
+        }
         {
             // JFG PORT: High Fidelity's fires and how bright each is now: a slow sway and quicker flutters, the same for its
             // flames (RasterPS), embers (HifiFire.hlsl) and the lights around it, so they pulse together.
