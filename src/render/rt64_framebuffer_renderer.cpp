@@ -108,20 +108,27 @@ std::atomic<float> rt64_jfg_hifi_water[14] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0
 // ... how many scenes were drawn with it (while that keeps counting, the port leaves out the game's own ripple sprites: the
 // water shows rings itself). A count, not a flag: a game frame's side tasks have no such scene and would clear a flag,
 std::atomic<uint32_t> rt64_jfg_hifi_water_scenes{ 0 };
-// ... and what disturbed it lately, from the port (the game's thread): a character's step through it, a landing in it. The
-// newest JFG_RIPPLES are kept; each frame takes those still young enough to show, with their age (endFramebuffers' frame).
+// ... and what disturbed it lately, from the port (the game's thread): something coming down into it or leaving it (a ring
+// spreads from there) or moving through it (speed above 0: a piece of its wake, with the way it was going). The newest
+// JFG_RIPPLES are kept; each frame takes those still young enough to show, with their age (setJfgLights' frame).
 struct JfgRipple {
     float x, y, z, strength;
+    float dirX, dirZ, speed; // a wake's: unit direction, units a second; a ring's: speed 0
     std::chrono::steady_clock::time_point born;
 };
-static const float JfgRippleLife = 3.2f; // seconds: RasterPS's rings have faded out by then
 static std::mutex rt64_jfg_ripple_mutex;
 static JfgRipple rt64_jfg_ripples[JFG_RIPPLES];
 static uint32_t rt64_jfg_ripple_count = 0; // ever added
 
-void rt64_jfg_hifi_ripple(float x, float y, float z, float strength) {
+// How long one shows (seconds), as RasterPS's jfgWaterRings fades them: a ring longer the harder the water was hit, a
+// wake's piece shorter the faster its maker went, so a wake is about as long at any speed.
+static float jfgRippleLife(const JfgRipple &r) {
+    return (r.speed > 0.0f) ? std::clamp(260.0f / std::max(r.speed, 20.0f), 0.8f, 2.2f) : std::clamp(2.6f + 0.5f * r.strength, 2.8f, 4.6f);
+}
+
+void rt64_jfg_hifi_ripple(float x, float y, float z, float strength, float dirX, float dirZ, float speed) {
     std::lock_guard<std::mutex> lock(rt64_jfg_ripple_mutex);
-    rt64_jfg_ripples[rt64_jfg_ripple_count % JFG_RIPPLES] = { x, y, z, strength, std::chrono::steady_clock::now() };
+    rt64_jfg_ripples[rt64_jfg_ripple_count % JFG_RIPPLES] = { x, y, z, strength, dirX, dirZ, speed, std::chrono::steady_clock::now() };
     rt64_jfg_ripple_count++;
 }
 // High Fidelity's fire: on, flame glow, flame motion, soft edges, embers, smoke, heat haze, flicker; and the fires the port
@@ -617,6 +624,7 @@ namespace RT64 {
         descCommonSet->setBuffer(descCommonSet->jfgWorldNorm, outputBuffers->jfgWorldNormBuffer.buffer.get(), outputBuffers->jfgWorldNormBuffer.allocatedSize);
         descCommonSet->setBuffer(descCommonSet->jfgObjects, jfgObjectsBuffer.get(), sizeof(interop::JfgObjectLight) * jfgObjects.size(), RenderBufferStructuredView(sizeof(interop::JfgObjectLight)));
         descCommonSet->setBuffer(descCommonSet->jfgGrass, hifiGrassBuffer.get(), sizeof(hlslpp::float4) * hifiGrassData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
+        descCommonSet->setBuffer(descCommonSet->jfgRipples, jfgRippleBuffer.get(), sizeof(hlslpp::float4) * jfgRippleData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
         if ((hifiAirBuffer == nullptr) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (shaderLibrary->jfgFog.pipeline != nullptr)) {
             hifiAirBuffer = worker->device->createBuffer(RenderBufferDesc::DefaultBuffer(uint64_t(sizeof(hlslpp::float4)) * HifiAirWidth * HifiAirHeight * HifiAirDepth,
                 RenderBufferFlag::STORAGE | RenderBufferFlag::UNORDERED_ACCESS));
@@ -3846,24 +3854,16 @@ namespace RT64 {
             // clock is held for a capture.
             std::lock_guard<std::mutex> lock(rt64_jfg_ripple_mutex);
             const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-            float strengths[JFG_RIPPLES] = {};
             uint32_t used = 0;
+            jfgRippleData.clear();
             for (uint32_t i = 0; i < std::min(rt64_jfg_ripple_count, uint32_t(JFG_RIPPLES)); i++) {
                 const JfgRipple &r = rt64_jfg_ripples[i];
                 const float age = std::chrono::duration<float>(now - r.born).count();
-                if ((age >= 0.0f) && (age < JfgRippleLife)) {
-                    frame.ripples[used] = { r.x, r.y, r.z, age };
-                    strengths[used] = r.strength;
+                if ((age >= 0.0f) && (age < jfgRippleLife(r))) {
+                    jfgRippleData.emplace_back(r.x, r.y, r.z, age);
+                    jfgRippleData.emplace_back(r.dirX, r.dirZ, r.speed, r.strength);
                     used++;
                 }
-            }
-
-            for (uint32_t i = used; i < JFG_RIPPLES; i++) {
-                frame.ripples[i] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            }
-
-            for (uint32_t i = 0; i < JFG_RIPPLES / 4; i++) {
-                frame.rippleStrength[i] = { strengths[i * 4], strengths[i * 4 + 1], strengths[i * 4 + 2], strengths[i * 4 + 3] };
             }
 
             frame.hifi21 = { float(used), hifiWaterParam(13), 0.0f, 0.0f };
@@ -4051,6 +4051,11 @@ namespace RT64 {
         }
 
         shaderUploads.push_back({ hifiGrassData.data(), { 0, hifiGrassData.size() }, sizeof(hlslpp::float4), RenderBufferFlag::STORAGE, { }, &hifiGrassBuffer });
+        if (jfgRippleData.size() < 2) {
+            jfgRippleData.resize(2, hlslpp::float4(0.0f, 0.0f, 0.0f, 0.0f)); // the upload needs one
+        }
+
+        shaderUploads.push_back({ jfgRippleData.data(), { 0, jfgRippleData.size() }, sizeof(hlslpp::float4), RenderBufferFlag::STORAGE, { }, &jfgRippleBuffer });
         shaderUploads.push_back({ jfgShadowTiles.data(), { 0, jfgShadowTiles.size() }, sizeof(uint32_t), RenderBufferFlag::STORAGE, { }, &jfgShadowCutTilesBuffer });
 
         shaderUploads.push_back({ jfgShadowIndices.data(), { 0, jfgShadowIndices.size() }, sizeof(uint32_t),

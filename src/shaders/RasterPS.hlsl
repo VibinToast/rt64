@@ -69,6 +69,7 @@ float jfgMapLod(float2 duvdx, float2 duvdy, GPUTile base, uint index, RDPTile rd
 // JFG PORT: the scene under High Fidelity's water, each pixel's distance in alpha (FramebufferRenderer submitHifiWaterPicture).
 Texture2D<float4> jfgWaterPicture : register(t82, space0);
 StructuredBuffer<float4> jfgFog : register(t83, space0); // JFG PORT: High Fidelity's air (JfgAir.hlsli)
+StructuredBuffer<float4> jfgRipples : register(t85, space0); // JFG PORT: what disturbed High Fidelity's water lately (rt64_jfg_light.h)
 
 #ifdef JFG_RAY_QUERY
 // JFG PORT: ray-traced shadows (FramebufferRenderer::recordJfgScene): the frame's shadow casters in the world, the level
@@ -840,16 +841,21 @@ float2 jfgRainRings(float2 xz, float t) {
     return slope;
 }
 
-// Rings spreading over the water from where something disturbed it (jfgFrame's ripples: a character's step through it, a
-// landing in it, from the port): the slope they give the surface at p, for its normal, and how much splash foam lies there.
-// Each ring is a front moving outwards with a few lower crests behind it; it widens, flattens and lengthens as it goes, as
-// ripples do, and is gone after about three seconds.
-float2 jfgWaterRings(float3 p, float footprint, JfgFrame f, out float splash) {
+// What characters do to the water (jfgRipples, from the port): the slope it gives the surface at p, for its normal,
+// how much splash foam lies there, and how churned the water is (wash).
+// Something coming down into the water, or leaving it, sends out a ring: a front moving outwards with a few lower crests
+// behind it, widening, flattening and lengthening as it goes. The harder the water was hit, the bigger the ring: higher,
+// longer waves that travel faster and last longer.
+// Something moving through the water leaves a wake, not a ring a step: each piece of its path spreads sideways as it ages,
+// so the two edges open into a V behind it, with the water between them churned. The pieces overlap along the path, so
+// the edges run on unbroken; the faster it went, the higher and wider the wake.
+float2 jfgWaterRings(float3 p, float footprint, JfgFrame f, out float splash, out float wash) {
     splash = 0.0f;
+    wash = 0.0f;
     float2 slope = float2(0.0f, 0.0f);
     const uint count = min(uint(f.hifi21.x), uint(JFG_RIPPLES));
     for (uint i = 0; i < count; i++) {
-        const float4 ring = jfgFrame[0].ripples[i]; // read from the buffer, not from a copy of the whole frame
+        const float4 ring = jfgRipples[i * 2];
         // On this water: another pool above or below keeps its own.
         if (abs(ring.y - p.y) > 12.0f) {
             continue;
@@ -857,28 +863,57 @@ float2 jfgWaterRings(float3 p, float footprint, JfgFrame f, out float splash) {
 
         const float age = ring.w;
         const float2 away = p.xz - ring.xz;
+        const float4 heading = jfgRipples[i * 2 + 1]; // the way its maker went and how fast (0: a ring), and how hard
+        const float strength = heading.w;
+        if (heading.z > 0.0f) {
+            // A piece of a wake: as long along the path as the pieces lie apart, its two edges this far out by now.
+            const float speed = max(heading.z, 20.0f);
+            const float t = age / clamp(260.0f / speed, 0.8f, 2.2f); // as FramebufferRenderer's jfgRippleLife
+            const float along = dot(away, heading.xy);
+            const float window = exp(-along * along / 64.0f);
+            if ((t >= 1.0f) || (window < 0.02f)) {
+                continue;
+            }
+
+            const float2 across = float2(-heading.y, heading.x);
+            const float lat = dot(away, across);
+            const float out_ = 2.5f + 0.25f * speed * age; // half the wake's width here
+            const float sigma = 1.6f + 2.4f * t;
+            const float u = (abs(lat) - out_) / sigma;
+            const float fade = saturate(age * 15.0f) * (1.0f - t) * window * strength;
+            if (abs(u) < 4.0f) {
+                // A short train of crests, the highest at the wake's edge: its slope across the path. Fresh, the edge foams.
+                const float crest = exp(-u * u * 0.3f) * (-0.6f * u * cos(2.0f * u) - 2.0f * sin(2.0f * u));
+                slope += across * (((lat < 0.0f) ? -1.0f : 1.0f) * crest / sigma * fade * 1.4f);
+                splash += fade * exp(-u * u) * saturate(1.0f - t * 2.5f) * 0.7f;
+            }
+
+            wash += fade * (1.0f - t) * (1.0f - smoothstep(out_ * 0.4f, out_ + sigma, abs(lat))); // settles before the edges flatten
+            continue;
+        }
+
+        const float big = 0.75f + 0.25f * strength; // 1 for a step into it, 1.75 for the hardest landing
         const float r = length(away);
-        const float front = 1.5f + 24.0f * age;
-        const float width = 2.0f + 3.2f * age;
+        const float front = 1.5f + 24.0f * sqrt(big) * age;
+        const float width = (2.0f + 3.2f * age) * big;
         const float behind = (r - front) / width; // 0 at the front, negative inside it
         if ((behind > 2.2f) || (behind < -4.0f)) {
             continue;
         }
 
-        const float4 row = jfgFrame[0].rippleStrength[i / 4];
-        const uint c = i % 4;
-        const float strength = (c == 0) ? row.x : ((c == 1) ? row.y : ((c == 2) ? row.z : row.w));
         // A sharp leading edge, a longer tail of crests left behind it.
         const float envelope = (behind > 0.0f) ? exp(-behind * behind * 2.2f) : exp(-behind * behind * 0.4f);
-        const float fade = saturate(age * 10.0f) * exp(-age * 1.15f) / sqrt(1.0f + front * 0.1f);
-        const float wave = sin((r - front) * (1.5f / (1.0f + 0.3f * age)));
+        const float fade = saturate(age * 10.0f) * exp(-age * 1.15f / big) / sqrt(1.0f + front * 0.1f);
+        const float wave = sin((r - front) * (1.5f / (big * (1.0f + 0.3f * age))));
         slope += (away / max(r, 0.5f)) * (wave * envelope * fade * strength * smoothstep(0.0f, 1.5f, r));
         // Where something came down hard the water is white for a moment, out to the ring it threw up.
-        splash += saturate((strength - 1.2f) * 1.5f) * saturate(1.0f - age / 0.8f) * saturate(1.0f - r / (5.0f + front));
+        splash += saturate(strength - 1.2f) * saturate(1.0f - age / (0.6f + 0.2f * strength)) * saturate(1.0f - r / (5.0f * big + front));
     }
 
-    // Not where a pixel covers more water than a crest is long: they would only flicker.
-    return slope * (0.42f * f.hifi21.y * (1.0f - smoothstep(1.5f, 4.5f, footprint)));
+    // Not where a pixel covers more water than a crest is long: they would only flicker. And no steeper than water stands.
+    slope *= 0.42f * f.hifi21.y * (1.0f - smoothstep(1.5f, 4.5f, footprint));
+    const float steep = length(slope);
+    return (steep > 1.2f) ? (slope * (1.2f / steep)) : slope;
 }
 
 // The sky a mirror shows where its ray gets out (linear light): paler towards the horizon, and the clouds the sky has
@@ -927,9 +962,17 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 waves = jfgWaterWaves(p.xz, footprint, f);
     const float2 rings = (f.hifi19.x > 0.0f) ? jfgRainRings(p.xz, f.hifi4.x) * saturate(f.hifi19.x * 2.0f) * 0.35f * near : 0.0f; // rain on it
     const float tilt = f.hifi9.y * lerp(0.6f, 2.0f, near);
-    // ... and the rings characters leave in it.
+    // ... and the rings and wakes characters leave in it; churned water is choppy in small.
     float splash = 0.0f;
-    const float2 wading = ((f.hifi21.x > 0.5f) && (f.hifi21.y > 0.0f)) ? jfgWaterRings(p, footprint, f, splash) : float2(0.0f, 0.0f);
+    float wash = 0.0f;
+    float2 wading = ((f.hifi21.x > 0.5f) && (f.hifi21.y > 0.0f)) ? jfgWaterRings(p, footprint, f, splash, wash) : float2(0.0f, 0.0f);
+    wash = saturate(wash);
+    if (wash > 0.01f) {
+        const float churnTime = f.hifi4.x * 2.5f;
+        const float2 chop = jfgWaterNoiseD(p.xz / 1.7f + float2(churnTime, -churnTime * 0.7f)).yz + jfgWaterNoiseD(p.xz / 0.8f - float2(churnTime * 1.3f, churnTime)).yz * 0.6f;
+        wading += chop * (wash * 0.22f * (1.0f - smoothstep(1.0f, 3.0f, footprint)));
+    }
+
     const float3 n = normalize(float3(-waves.y * tilt - rings.x - wading.x, 1.0f, -waves.z * tilt - rings.y - wading.y));
     if ((f.hifi12.y > 6.5f) && (f.hifi12.y < 7.5f)) {
         return float3(n.x * 2.0f + 0.5f, n.y, n.z * 2.0f + 0.5f) * 0.3f;
@@ -1054,6 +1097,14 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         const float edge = 1.0f - saturate(depth / (4.0f * f.hifi11.z));
         const float foam = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
         result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f, foam * 0.7f);
+    }
+
+    // ... and in the churned water of a wake, in streaks that thin out as it settles.
+    if (wash > 0.01f) {
+        const float t = f.hifi4.x;
+        const float streaks = jfgWaterNoise(p.xz / 2.6f + float2(t * 0.9f, t * 0.4f)) * 0.6f + jfgWaterNoise(p.xz / 0.9f - t * 1.6f) * 0.4f;
+        const float white = wash * smoothstep(0.62f - wash * 0.25f, 0.9f - wash * 0.2f, streaks);
+        result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f, white * 0.55f);
     }
 
     // ... and where something just came down into the water (jfgWaterRings), breaking up as it fades.

@@ -30,8 +30,11 @@ namespace interop {
         float4 params;       // x = ambient (min), y = directions used, z = how much the frame's lights add (0-1)
     };
 
-    // JFG PORT: how many disturbances of High Fidelity's water a frame carries (JfgFrame's ripples).
-#define JFG_RIPPLES 32
+    // JFG PORT: how many disturbances of High Fidelity's water a frame carries at most (jfgRipples, t85: two float4 each,
+    // xyz = where, y the water's surface there, w = how long ago in seconds; then xy = the way its maker was going (unit,
+    // world x and z), z = how fast in units a second, 0 for a ring, w = how hard). They have a buffer of their own: an
+    // element of a structured buffer, as JfgFrame is, can't be over 2048 bytes.
+#define JFG_RIPPLES 64
 
     // JFG PORT: what the lighting needs once per frame (FramebufferRenderer::setJfgLights, binding 70).
     struct JfgFrame {
@@ -96,10 +99,8 @@ namespace interop {
         float4 hifi20;      // xy = the rain's drift (world units a second, x and z), z = the Rain setting, w = the Puddles setting
         float4 hifi18;      // x = the level's fog start, y = its end (world units, 0 = none), z = JFG_HIFI_AIR_DEBUG, w = the
                             // fog grid is there (1)
-        float4 hifi21;      // water's rings (RasterPS jfgWaterRings): x = how many of ripples are in use, y = their strength
-                            // (the Water page's setting)
-        float4 ripples[JFG_RIPPLES]; // xyz = where something disturbed the water (y = its surface there), w = how long ago (seconds)
-        float4 rippleStrength[JFG_RIPPLES / 4]; // ... and how hard, four a row: about 1 a step through it, 1.6 to 3 a landing in it
+        float4 hifi21;      // water's rings and wakes (RasterPS jfgWaterRings): x = how many disturbances jfgRipples holds,
+                            // y = their strength (the Water page's setting)
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

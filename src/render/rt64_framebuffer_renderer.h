@@ -99,6 +99,8 @@ namespace RT64 {
         BufferPair jfgObjectsBuffer;
         BufferPair hifiGrassBuffer; // High Fidelity's blades, three float4 each (HifiGrass.hlsl)
         std::vector<hlslpp::float4> hifiGrassData;
+        BufferPair jfgRippleBuffer; // what disturbed High Fidelity's water lately, two float4 each (JFG_RIPPLES at most)
+        std::vector<hlslpp::float4> jfgRippleData;
         uint32_t hifiGrassCount = 0;
         BufferPair jfgFrameBuffer;
         BufferPair frameParamsBuffer;
