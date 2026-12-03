@@ -1,7 +1,8 @@
 //
 // RT64 - JFG PORT: High Fidelity's water reads what is under it from a copy of the scene (FramebufferRenderer
 // submitHifiWaterPicture). This pass writes each pixel's distance along the view direction into that copy's alpha;
-// RasterPS's jfgHifiWater uses it for refraction, colour by depth and foam, and for its screen-space reflections.
+// RasterPS's jfgHifiWater uses it to tell what of the copy is under the water (refraction), and for the water's depth
+// where there is no ray tracing; fire, air and rain read it too.
 //
 // Parameters (RasterParams): screenScale.xy = near, far.
 //

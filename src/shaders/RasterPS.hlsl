@@ -79,12 +79,17 @@ StructuredBuffer<JfgProbe> jfgProbes : register(t75, space0);
 #include "JfgProbes.hlsli"
 // ... and the last frame's 3D picture, before fog, glow and the HUD (FramebufferRenderer copyReflectPicture).
 Texture2D<float4> jfgPicture : register(t76, space0);
-// ... and for High Fidelity's shadows through holes: the scene's triangles, each cut-out triangle's tile and the vertices'
-// texture coordinates (FramebufferRenderer::recordJfgScene).
+// ... and for High Fidelity's shadows through holes and what its water mirrors: the scene's triangles, each triangle's tile
+// (bits 0-27, JfgNoTile: untextured; 28-29 its draw's palette mode; 30 a see-through surface of the level; the level's
+// triangles first, then the objects', then the cut-outs': hifi2) and the vertices' texture coordinates, positions and
+// colours (FramebufferRenderer::recordJfgScene).
 ByteAddressBuffer jfgSceneIndices : register(t77, space0);
 ByteAddressBuffer jfgCutTiles : register(t78, space0);
 ByteAddressBuffer jfgSceneTexcoords : register(t79, space0);
 ByteAddressBuffer jfgScenePositions : register(t80, space0);
+ByteAddressBuffer jfgSceneColors : register(t84, space0);
+static const uint JfgNoTile = 0x0FFFFFFFU;
+static const uint JfgSeeThroughTile = 0x40000000U;
 
 // Whether a cut-out triangle (leaves, fences) is solid where a ray crosses it: its replacement texture's alpha there.
 bool jfgCutSolid(uint primitive, float2 bary, JfgFrame f) {
@@ -92,7 +97,11 @@ bool jfgCutSolid(uint primitive, float2 bary, JfgFrame f) {
     const float2 uv0 = asfloat(jfgSceneTexcoords.Load2(jfgSceneIndices.Load(first * 4) * 8));
     const float2 uv1 = asfloat(jfgSceneTexcoords.Load2(jfgSceneIndices.Load((first + 1) * 4) * 8));
     const float2 uv2 = asfloat(jfgSceneTexcoords.Load2(jfgSceneIndices.Load((first + 2) * 4) * 8));
-    const uint tile = jfgCutTiles.Load(primitive * 4);
+    const uint tile = jfgCutTiles.Load((first / 3) * 4) & JfgNoTile;
+    if (tile == JfgNoTile) {
+        return true;
+    }
+
     const GPUTile gpuTile = GPUTiles[tile];
     if (gpuTileFlagRawTMEM(gpuTile.flags)) {
         return true; // no replacement: the texture memory isn't plain colours
@@ -281,6 +290,123 @@ float jfgRaySoft(float3 p, float3 n, float3 target, float gap, float radius) {
     }
 
     return lit / count;
+}
+
+// JFG PORT: High Fidelity's water looks at the world through rays instead of through the picture, which only has what the
+// camera sees: a mirror image cut off at the screen's edge and behind every object showed as hard-edged patches of sky.
+// What a ray meets first, where solid: cut-outs count only where their texture is, and the level's see-through
+// surfaces (the water itself, light shafts, mist sheets) are passed through. t < 0: nothing within reach.
+struct JfgHit {
+    float t;
+    uint first; // the triangle's first index in jfgSceneIndices
+    float2 bary;
+    bool level; // the level's own geometry (cut-outs go with it): its colours are painted light
+};
+
+JfgHit jfgTraceSolid(float3 origin, float3 dir, float tMax, JfgFrame f) {
+    JfgHit hit;
+    hit.t = -1.0f;
+    hit.first = 0;
+    hit.bary = float2(0.0f, 0.0f);
+    hit.level = true;
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = dir;
+    ray.TMin = 0.25f;
+    ray.TMax = tMax;
+    for (uint attempt = 0; attempt < 4; attempt++) {
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+        query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
+        while (query.Proceed()) {
+            if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                if ((int(query.CandidateGeometryIndex()) != int(f.hifi2.x)) ||
+                    jfgCutSolid(query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), f)) {
+                    query.CommitNonOpaqueTriangleHit();
+                }
+            }
+        }
+
+        if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+            return hit;
+        }
+
+        // Geometry 0 is the level (never empty), the cut-outs' is hifi2.x, the objects' lies between them.
+        const uint geometry = query.CommittedGeometryIndex();
+        const bool cut = int(geometry) == int(f.hifi2.x);
+        const uint first = ((geometry == 0) ? 0U : (cut ? uint(f.hifi2.y) : uint(f.hifi2.z))) + query.CommittedPrimitiveIndex() * 3;
+        if ((jfgCutTiles.Load((first / 3) * 4) & JfgSeeThroughTile) == 0) {
+            hit.t = query.CommittedRayT();
+            hit.first = first;
+            hit.bary = query.CommittedTriangleBarycentrics();
+            hit.level = (geometry == 0) || cut;
+            return hit;
+        }
+
+        ray.TMin = query.CommittedRayT() + 0.05f;
+    }
+
+    return hit;
+}
+
+// A texture's colour where a ray hit it (the game's colours, not linear): a replacement at a blurry mipmap, as a mirror
+// image in rippled water has no use for more and a sharp one shimmers; else the N64's own texels.
+float3 jfgHitTexel(float2 uv, uint tileWord) {
+    const uint tile = tileWord & JfgNoTile;
+    if (tile == JfgNoTile) {
+        return float3(1.0f, 1.0f, 1.0f);
+    }
+
+    const RDPTile rdpTile = RDPTiles[tile];
+    const GPUTile gpuTile = GPUTiles[tile];
+    if (gpuTileFlagRawTMEM(gpuTile.flags)) {
+        const float2 c = uv * float2(rdpTile.shifts, rdpTile.shiftt) * gpuTile.tcScale - (float2(rdpTile.uls, rdpTile.ult) * gpuTile.ulScale) / 4.0f;
+        return sampleTextureLevel(rdpTile, gpuTile, false, false, true, c, ((tileWord >> 28) & 3U) << G_MDSFT_TEXTLUT, true, 0, false).rgb;
+    }
+
+    uint width, height, levels;
+    gTextures[NonUniformResourceIndex(gpuTile.textureIndex)].GetDimensions(0, width, height, levels);
+    const int lod = int(clamp(log2(float(max(width, height))) - 6.0f, 0.0f, float(levels) - 1.0f));
+    return jfgMapAt(uv, rdpTile, gpuTile, gpuTile.textureIndex, lod).rgb;
+}
+
+// What a hit looks like from the ray's side (linear light): its texture and vertex colours under the sun, the sky, the
+// probes and the level's own painted light, the way RasterPS lights the level, without the frame's lamps or any detail.
+float3 jfgHitColor(JfgHit hit, float3 origin, float3 dir, float levelAmbient, JfgFrame f) {
+    const uint3 i = uint3(jfgSceneIndices.Load(hit.first * 4), jfgSceneIndices.Load((hit.first + 1) * 4), jfgSceneIndices.Load((hit.first + 2) * 4));
+    const float3 w = float3(1.0f - hit.bary.x - hit.bary.y, hit.bary.x, hit.bary.y);
+    const float3 a = asfloat(jfgScenePositions.Load3(i.x * 16));
+    const float3 b = asfloat(jfgScenePositions.Load3(i.y * 16));
+    const float3 c = asfloat(jfgScenePositions.Load3(i.z * 16));
+    float3 n = cross(b - a, c - a);
+    const float nLength = length(n);
+    n = (nLength > 1e-6f) ? (n / nLength) : float3(0.0f, 1.0f, 0.0f);
+    n = (dot(n, dir) > 0.0f) ? -n : n;
+    const float2 uv = asfloat(jfgSceneTexcoords.Load2(i.x * 8)) * w.x + asfloat(jfgSceneTexcoords.Load2(i.y * 8)) * w.y + asfloat(jfgSceneTexcoords.Load2(i.z * 8)) * w.z;
+    const float3 shade = saturate(asfloat(jfgSceneColors.Load3(i.x * 16)) * w.x + asfloat(jfgSceneColors.Load3(i.y * 16)) * w.y + asfloat(jfgSceneColors.Load3(i.z * 16)) * w.z);
+    const float3 texel = saturate(jfgHitTexel(uv, jfgCutTiles.Load((hit.first / 3) * 4)));
+    const float3 p = origin + dir * hit.t;
+
+    const float3 skyLinear = pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y;
+    const float probeShare = jfgProbeCoverage(p, f) * f.gi.w;
+    float3 light = skyLinear * (n.y * 0.5f + 0.5f) * (1.0f - probeShare) + jfgProbeIrradiance(p, n, f) * f.gi.x * probeShare;
+    if (f.sunDir.w > 0.5f) {
+        const float facing = saturate(dot(n, f.sunDir.xyz));
+        if (facing > 0.01f) {
+            const float sunPeak = max(f.sunColor.r, max(f.sunColor.g, f.sunColor.b));
+            light += pow(f.sunColor.rgb / max(sunPeak, 1e-3f), 2.2f) * f.hifi.x * facing *
+                jfgSunRayLit(p, n, f.sunDir.xyz, min(2.0f * f.extra.y, 2500.0f), f) * jfgCloudLit(p, f);
+        }
+    }
+
+    if (!hit.level) {
+        // A character or an object: its colour is its own, lit as a whole.
+        return pow(texel * shade, 2.2f) * (light + skyLinear * 0.25f);
+    }
+
+    const float peak = max(shade.r, max(shade.g, shade.b));
+    const float3 hue = lerp(float3(1.0f, 1.0f, 1.0f), shade / max(peak, 0.001f), smoothstep(0.01f, 0.05f, peak));
+    const float3 own = pow(saturate(texel * shade * levelAmbient * pow(max(f.hifi.z, 0.0f), 1.0f / 2.2f)), 2.2f);
+    return own + pow(saturate(texel * shade / max(peak, 0.05f)), 2.2f) * light * lerp(float3(1.0f, 1.0f, 1.0f), hue, saturate(f.maps.w));
 }
 #endif
 
@@ -564,28 +690,63 @@ float sampleBackgroundDepth(int2 pixelPos, uint sampleCount) {
 }
 #endif
 
-// JFG PORT: High Fidelity's water (linear light). Everything under it comes from jfgWaterPicture, the scene before any
-// see-through draw, with each pixel's distance from the camera along the view direction in alpha.
-float jfgWaterNoise(float2 p) {
-    const float2 i = floor(p);
-    const float2 u = frac(p) * frac(p) * (3.0f - 2.0f * frac(p));
-    const float2 k = float2(127.1f, 311.7f);
-    const float a = frac(sin(dot(i, k)) * 43758.5453f);
-    const float b = frac(sin(dot(i + float2(1.0f, 0.0f), k)) * 43758.5453f);
-    const float c = frac(sin(dot(i + float2(0.0f, 1.0f), k)) * 43758.5453f);
-    const float d = frac(sin(dot(i + float2(1.0f, 1.0f), k)) * 43758.5453f);
-    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+// JFG PORT: High Fidelity's water (linear light). What's under it comes from jfgWaterPicture, the scene before any
+// see-through draw, with each pixel's distance from the camera along the view direction in alpha; what it mirrors and how
+// deep it is come from rays (jfgTraceSolid).
+//
+// A lattice point's random number (0-1), in whole-number arithmetic. The sine hash this replaced gave one corner a
+// different number from each of the cells around it wherever their sums were rounded differently, so the height jumped
+// along the cells' straight edges and the slope across each jump drew a one-pixel line over the water.
+float jfgWaterHash(int2 c) {
+    uint h = uint(c.x) * 0x27D4EB2DU + uint(c.y) * 0x165667B1U;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6DU;
+    h ^= h >> 12;
+    h *= 0x297A2D39U;
+    h ^= h >> 15;
+    return float(h & 0xFFFFFFU) / 16777216.0f;
 }
 
-// The surface's height (world units) at xz: three layers scrolling with the wind, each turned from the last so they don't line up.
-float jfgWaterHeight(float2 xz, float near, JfgFrame f) {
+// Smooth noise (x, 0-1) and its slope (yz): lattice values blended by a curve whose slope and curvature both run on
+// smoothly over the cells' edges, so a surface built from it has no creases either.
+float3 jfgWaterNoiseD(float2 p) {
+    const float2 cell = floor(p);
+    const int2 i = int2(cell);
+    const float2 t = p - cell;
+    const float2 u = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+    const float2 du = 30.0f * t * t * (t * (t - 2.0f) + 1.0f);
+    const float a = jfgWaterHash(i);
+    const float b = jfgWaterHash(i + int2(1, 0));
+    const float c = jfgWaterHash(i + int2(0, 1));
+    const float d = jfgWaterHash(i + int2(1, 1));
+    return float3(lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y), du.x * lerp(b - a, d - c, u.y), du.y * lerp(c - a, d - b, u.x));
+}
+
+float jfgWaterNoise(float2 p) {
+    return jfgWaterNoiseD(p).x;
+}
+
+// One train of waves: noise stretched along its crests, which lie across the way it travels (dir), moving that way.
+// Height (x, 0-1) and slope over the world's x and z (yz).
+float3 jfgWaterTrain(float2 xz, float2 dir, float span, float travelled) {
+    const float2 across = float2(-dir.y, dir.x);
+    const float Stretch = 2.4f;
+    const float3 n = jfgWaterNoiseD(float2(dot(xz, dir) / span - travelled, dot(xz, across) / (span * Stretch)));
+    return float3(n.x, dir * (n.y / span) + across * (n.z / (span * Stretch)));
+}
+
+// The surface's height (x, world units) and slope (yz) at xz: three trains moving with the wind, each turned from the last
+// so they cross. Each fades out once a pixel covers more of the water than about half its length (footprint, world
+// units), where it would only shimmer.
+float3 jfgWaterWaves(float2 xz, float footprint, JfgFrame f) {
     const float t = f.hifi4.x * f.hifi9.z * (0.5f + saturate(f.hifi4.w / 120.0f));
-    const float2 w = f.hifi5.xy;
+    const float2 w = (dot(f.hifi5.xy, f.hifi5.xy) > 1e-4f) ? normalize(f.hifi5.xy) : float2(1.0f, 0.0f);
     const float2 w2 = float2(w.x * 0.8f - w.y * 0.6f, w.x * 0.6f + w.y * 0.8f);
     const float2 w3 = float2(w.x * 0.5f + w.y * 0.87f, -w.x * 0.87f + w.y * 0.5f);
-    return jfgWaterNoise(xz / 90.0f - w * t * 0.16f) * 2.2f +
-        jfgWaterNoise(xz / 34.0f - w2 * t * 0.34f) * 0.9f +
-        jfgWaterNoise(xz / 13.0f - w3 * t * 0.7f) * 0.32f * near;
+    const float3 fade = 1.0f - smoothstep(float3(22.0f, 8.0f, 3.0f), float3(55.0f, 20.0f, 8.0f), footprint.xxx);
+    return jfgWaterTrain(xz, w, 90.0f, t * 0.16f) * 2.2f * fade.x +
+        jfgWaterTrain(xz, w2, 34.0f, t * 0.34f) * 0.9f * fade.y +
+        jfgWaterTrain(xz, w3, 13.0f, t * 0.7f) * 0.32f * fade.z;
 }
 
 // A point of the world in the scene's picture: xy = uv, z = distance along the view direction (<= 0 behind the camera).
@@ -679,83 +840,104 @@ float2 jfgRainRings(float2 xz, float t) {
     return slope;
 }
 
-float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
+// The sky a mirror shows where its ray gets out (linear light): paler towards the horizon, and the clouds the sky has
+// over that way, from the same weather the sky pass draws them from.
+float3 jfgWaterSky(float3 p, float3 dir, float3 skyLight, float3 sunLight, JfgFrame f) {
+    float3 sky = skyLight * lerp(1.1f, 0.5f, saturate(dir.y * 1.6f));
+    if ((f.hifi5.z > 0.5f) && (f.hifi4.y > 0.0f) && (dir.y > 0.02f)) {
+        const float t = (f.hifi6.z + f.hifi4.z * 0.5f - p.y) / dir.y;
+        // The sky pass carves its clouds out of this weather, so only the densest of it shows as cloud; soft-edged here, as the
+        // ripples blur a mirror image anyway (hard-edged white shapes on the water read as a fault).
+        const float weather = jfgCloudWeather(p.xz + dir.xz * t, f);
+        const float cloud = smoothstep(0.25f, 1.0f, weather) * smoothstep(0.02f, 0.12f, dir.y);
+        const float skyLuma = dot(skyLight, float3(0.2126f, 0.7152f, 0.0722f));
+        sky = lerp(sky, (skyLuma * 1.2f + sunLight * 0.12f) * f.hifi7.x, cloud * 0.6f);
+    }
+
+    return sky;
+}
+
+float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbient) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
     jfgWaterPicture.GetDimensions(width, height);
     const float2 size = float2(width, height);
     const float aspect = size.x / size.y;
     const float2 uv = pixel / size;
-    // The spot on the flat surface this pixel's ray meets: at a triangle's edge the interpolated position runs off and drew lines.
+    // The view's own eye: f.camera is the game's camera, which a fly camera or an in-between frame leaves behind.
+    const float3 eye = f.viewToWorld[3].xyz;
+    // With multisampling a pixel at a triangle's edge gets a position from beyond the triangle, far off when the water is seen
+    // edge-on: there, the spot on the level surface this pixel's own ray meets instead. Only there: it's off by a few units
+    // with distance, which would make the patterns slide as the camera moves.
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float3 viewRay = float3(ndc.x * aspect * f.reflect.z, ndc.y * f.reflect.z, -1.0f);
     const float3 worldRay = f.viewToWorld[0].xyz * viewRay.x + f.viewToWorld[1].xyz * viewRay.y + f.viewToWorld[2].xyz * viewRay.z;
-    const float3 eye = f.viewToWorld[3].xyz;
     const float3 onPlane = (abs(worldRay.y) > 0.001f) ? (eye + worldRay * ((surface.y - eye.y) / worldRay.y)) : surface;
-    // Only there: it's off by a few units with distance, which would make the pattern slide as the camera moves.
     const float3 p = (distance(onPlane, surface) > 20.0f) ? onPlane : surface;
-    const float3 toCamera = f.camera.xyz - p;
-    const float dist = length(toCamera);
-    const float3 V = toCamera / max(dist, 0.001f);
+    const float3 toEye = eye - p;
+    const float dist = length(toEye);
+    const float3 V = toEye / max(dist, 0.001f);
     const float zWater = max(jfgWaterProject(p, aspect, f).z, 1.0f);
+    const float3 up = float3(0.0f, 1.0f, 0.0f);
 
-    // Ripples, fading with distance where they would only shimmer.
+    // Ripples. How much of the water one pixel covers (world units along the view) decides which of them still show.
+    const float footprint = dist * 2.0f * f.reflect.z / size.y / max(V.y, 0.04f);
     const float near = saturate(1.0f - dist / 1500.0f);
-    const float e = 1.5f;
-    const float h = jfgWaterHeight(p.xz, near, f);
-    const float2 slope = float2(jfgWaterHeight(p.xz + float2(e, 0.0f), near, f) - h, jfgWaterHeight(p.xz + float2(0.0f, e), near, f) - h) / e;
+    const float3 waves = jfgWaterWaves(p.xz, footprint, f);
     const float2 rings = (f.hifi19.x > 0.0f) ? jfgRainRings(p.xz, f.hifi4.x) * saturate(f.hifi19.x * 2.0f) * 0.35f * near : 0.0f; // rain on it
-    const float3 n = normalize(float3(-slope.x * f.hifi9.y * lerp(0.6f, 2.0f, near) - rings.x, 1.0f, -slope.y * f.hifi9.y * lerp(0.6f, 2.0f, near) - rings.y));
+    const float tilt = f.hifi9.y * lerp(0.6f, 2.0f, near);
+    const float3 n = normalize(float3(-waves.y * tilt - rings.x, 1.0f, -waves.z * tilt - rings.y));
+    if ((f.hifi12.y > 6.5f) && (f.hifi12.y < 7.5f)) {
+        return float3(n.x * 2.0f + 0.5f, n.y, n.z * 2.0f + 0.5f) * 0.3f;
+    }
 
-    const float lit = (f.sunDir.w > 0.5f) ? (jfgSunVisibility(p, float3(0.0f, 1.0f, 0.0f), 1.0f) * jfgCloudLit(p, f)) : 0.0f;
+    const float lit = (f.sunDir.w > 0.5f) ? (jfgSunVisibility(p, up, 1.0f) * jfgCloudLit(p, f)) : 0.0f;
     const float3 sunHue = pow(f.sunColor.rgb / max(max(f.sunColor.r, max(f.sunColor.g, f.sunColor.b)), 1e-3f), 2.2f);
     const float3 sunLight = sunHue * f.hifi.x * lit;
     const float3 skyLight = pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y;
 
-    // What's under it, bent by the ripples; nearer than the water at the bent spot means something above it: not bent there.
-    float4 under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv + n.xz * f.hifi11.x * 28.0f / zWater, 0);
-    if (under.a < zWater) {
-        under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0);
+    // How far the view goes on through the water, bent down into it as it enters, before it meets the bed or anything in
+    // the water. A ray tells: the picture's depth can't, as some river beds write none (level 47's has none at all, and an
+    // assumed depth left no colour by depth and no shallows). Without ray tracing, the picture's depth where there is any.
+    const float3 into = refract(-V, up, 0.75f);
+    const float MaxAlong = 900.0f;
+    float along = 24.0f / max(-into.y, 0.3f);
+#ifdef JFG_RAY_QUERY
+    if (f.hifi12.z > 0.5f) {
+        const JfgHit bed = jfgTraceSolid(p, into, MaxAlong, f);
+        along = (bed.t >= 0.0f) ? bed.t : MaxAlong;
     }
-
-    // Hairline gaps between polygons under the water show what's far behind them: filled from the pixels beside them.
-    const float2 texel = 2.5f / size;
-    const float2 tapOffsets[4] = { float2(texel.x, 0.0f), float2(-texel.x, 0.0f), float2(0.0f, texel.y), float2(0.0f, -texel.y) };
-    for (uint i = 0; i < 4; i++) {
-        const float4 tap = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv + tapOffsets[i], 0);
-        if ((tap.a >= zWater) && (tap.a < under.a - 60.0f)) {
-            under = tap;
-        }
-    }
-
-    // ... and a bed without depth has none to tell them by: a thin line far brighter or darker than both its sides is one too.
+    else
+#endif
     {
-        const float3 l0 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv + float2(3.0f / size.x, 0.0f), 0).rgb;
-        const float3 l1 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv - float2(3.0f / size.x, 0.0f), 0).rgb;
-        const float3 l2 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv + float2(0.0f, 3.0f / size.y), 0).rgb;
-        const float3 l3 = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv - float2(0.0f, 3.0f / size.y), 0).rgb;
-        const float3 around = (l0 + l1 + l2 + l3) * 0.25f;
-        const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
-        if ((under.a > zWater + 1500.0f) && (abs(dot(under.rgb - around, luma)) > 0.2f * dot(around, luma))) {
-            under.rgb = around;
+        const float behind = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).a;
+        if (behind < zWater + 1500.0f) {
+            along = max(behind - zWater, 0.0f) * dist / zWater;
         }
     }
 
-    // Some river beds write no depth, so they read as nothing there: those count as this deep.
-    const float BedDepth = 45.0f;
-    const bool bedHasDepth = under.a < zWater + 1500.0f;
-    const float along = bedHasDepth ? (max(under.a - zWater, 0.0f) * dist / zWater) : (BedDepth / max(V.y, 0.15f)); // how far the view goes through the water
-    const float3 ground = p - V * along;
-    const float depth = max(p.y - ground.y, 0.0f);
-    if ((f.hifi12.y > 7.5f) && (f.hifi12.y < 8.5f)) {
-        return saturate(distance(p, surface) / 20.0f).xxx * 0.5f;
+    const float depth = along * -into.y; // straight down
+
+    // What's under it, bent by the ripples: the deeper the water, the further the bed seems to move, as in real water but
+    // about three times as much (real refraction over a knee-deep bed is a pixel or two; more than this smears the bed into
+    // streaks). A spot of the picture that lies outside it, is nearer than the water, or stands above it (the hero's body,
+    // the far bank) isn't what's under this pixel: not bent there.
+    const float2 bend = n.xz * (min(depth, 60.0f) * 0.8f * f.hifi11.x / (zWater * 2.0f * f.reflect.z)) * float2(1.0f / aspect, 1.0f);
+    const float2 bentUV = uv + bend;
+    float4 under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, bentUV, 0);
+    {
+        const float2 bentNdc = float2(bentUV.x * 2.0f - 1.0f, 1.0f - bentUV.y * 2.0f);
+        const float bentY = eye.y + (f.viewToWorld[0].y * bentNdc.x * aspect * f.reflect.z + f.viewToWorld[1].y * bentNdc.y * f.reflect.z - f.viewToWorld[2].y) * under.a;
+        if (any(bentUV < 0.0f) || any(bentUV > 1.0f) || (under.a < zWater) || (bentY > p.y + 1.0f)) {
+            under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0);
+        }
     }
+
     if ((f.hifi12.y > 5.5f) && (f.hifi12.y < 6.5f)) {
-        const float gap = under.a - zWater;
-        return float3(saturate(gap / 50.0f), saturate(gap / 500.0f), saturate(gap / 5000.0f)) * 0.3f;
+        return float3(saturate(along / 20.0f), saturate(along / 80.0f), saturate(along / 320.0f)) * 0.3f;
     }
     if ((f.hifi12.y > 1.5f) && (f.hifi12.y < 2.5f)) {
-        return saturate(depth / 200.0f).xxx;
+        return saturate(depth / 60.0f).xxx * 0.5f;
     }
     else if ((f.hifi12.y > 0.5f) && (f.hifi12.y < 1.5f)) {
         return under.rgb;
@@ -763,108 +945,83 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint) {
 
     float3 below = under.rgb;
 
-    // Caustics: thin lines of light moving over what's under the water, gone with depth and where no sun gets in.
+    // Caustics: soft lines of light moving over the bed, where the sun gets in: none in the shallowest water, fading with depth
+    // and where a pixel covers more than a line's width.
     if (f.hifi11.w > 0.0f) {
         const float t = f.hifi4.x * f.hifi9.z;
-        const float2 c = p.xz; // on the world, not on where the view meets a bed whose depth is often only assumed: that slid as the camera moved
-        const float r1 = 1.0f - abs(jfgWaterNoise(c / 26.0f + float2(t * 0.11f, t * 0.07f)) * 2.0f - 1.0f);
-        const float r2 = 1.0f - abs(jfgWaterNoise(c / 19.0f - float2(t * 0.09f, -t * 0.12f)) * 2.0f - 1.0f);
-        const float lines = pow(min(r1, r2), 7.0f);
-        below *= 1.0f + lines * 1.1f * f.hifi11.w * dot(sunLight, float3(0.2126f, 0.7152f, 0.0722f)) * saturate(depth / 4.0f) * exp(-depth / f.hifi9.w);
+        const float2 c = (p + into * along).xz;
+        const float r1 = 1.0f - abs(jfgWaterNoise(c / 31.0f + float2(t * 0.11f, t * 0.07f)) * 2.0f - 1.0f);
+        const float r2 = 1.0f - abs(jfgWaterNoise(c / 23.0f - float2(t * 0.09f, -t * 0.12f)) * 2.0f - 1.0f);
+        const float lines = pow(min(r1, r2), 5.0f) * (1.0f - smoothstep(3.0f, 10.0f, footprint));
+        below *= 1.0f + lines * 0.5f * f.hifi11.w * dot(sunLight, float3(0.2126f, 0.7152f, 0.0722f)) * saturate(depth / 6.0f) * exp(-depth / max(f.hifi9.w, 1.0f));
     }
 
-    // Colour by depth: Beer-Lambert, what the deep colour lacks is taken most; the water's own colour takes over as the view goes in.
+    // Colour by depth: Beer-Lambert over the way through the water, what the deep colour lacks is taken most; the water's own
+    // colour takes over as the view goes in.
     const float3 absorb = (1.2f - f.hifi10.rgb) * 0.45f / max(f.hifi9.w, 1.0f);
-    // Held to a few times the straight-down depth, so looking across the river doesn't turn it solid.
-    const float3 through = exp(-absorb * min(along, depth * 3.0f));
+    const float3 through = exp(-absorb * along);
     // Darker where the swell's troughs are, so the ripples show even over deep water where there's nothing to bend.
-    const float swell = lerp(0.7f, 1.3f, saturate(h / 3.4f));
+    const float swell = lerp(0.7f, 1.3f, saturate(waves.x / 3.4f));
     const float3 deep = lerp(f.hifi10.rgb * (skyLight + sunLight * saturate(f.sunDir.y) * 0.35f) * 0.8f * swell, tint * 0.35f, f.hifi10.w);
     float3 body = below * through + deep * (1.0f - through);
+    // The ripples' own light and shade, faintly: their sides towards the sun let more of it in. Without it a calm surface over
+    // a plain bed, mirroring nothing, doesn't show at all.
+    if (f.sunDir.w > 0.5f) {
+        body *= 1.0f + clamp(dot(n.xz, f.sunDir.xz) * 2.0f, -0.12f, 0.12f) * lit;
+    }
 
-    // Reflections: the sky's colour, and with ray tracing what really stands around the water: one ray along the flat surface's
-    // mirror direction, its colour read from the scene's picture where the camera sees that spot; the ripples only shift where
-    // it's read. (Marching through the picture instead smeared the fish and streaked the river, three times over.)
-    float3 R = reflect(-V, float3(0.0f, 1.0f, 0.0f));
+    // Reflections: the mirror direction of a surface tilted a little by the ripples, so the image wobbles with them. With ray
+    // tracing a ray goes that way and brings back what it hits, shaded from the scene itself: its texture, its colours, the sun
+    // and the sky on it. (Reading it from the picture instead showed only what the camera saw: the rest fell back to the sky's
+    // colour in patches with straight edges, and at a low camera, where most of the water mirrors, those were all one saw.)
+    float3 R = reflect(-V, normalize(float3(n.x * 0.3f, 1.0f, n.z * 0.3f)));
     R.y = max(R.y, 0.02f);
     R = normalize(R);
-    float3 mirrored = skyLight * lerp(1.0f, 0.45f, saturate(R.y * 3.0f));
+    const float3 mirrorSun = sunHue * f.hifi.x * saturate(f.sunDir.y * 4.0f);
+    float3 mirrored = jfgWaterSky(p, R, skyLight, mirrorSun, f);
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
         const float3 origin = p + float3(0.0f, 1.5f, 0.0f);
-        // Further than this is the level's stray polygons high above it, not its surroundings.
-        const float hitDistance = jfgRayDistance(origin, R, 1800.0f);
-        const float2 rippleShift = n.xz * 0.35f;
-        const float3 look = jfgWaterProject((hitDistance >= 0.0f) ? (origin + R * hitDistance) : (p + R * 20000.0f), aspect, f);
-        const bool ahead = look.z > 0.0f;
-        const float2 lookUV = look.xy + rippleShift * ((hitDistance >= 0.0f) ? (28.0f / max(look.z, 30.0f)) : 0.2f);
-        const bool inPicture = ahead && all(lookUV > 0.0f) && all(lookUV < 1.0f);
-        if ((f.hifi12.y > 9.5f) && (hitDistance >= 0.0f)) {
-            // Bands, as the tone map hides exact values: distance along the ray (r), height above the water (g), each 0 to 5.
-            const float rise = origin.y + R.y * hitDistance - p.y;
-            const float bandT = (hitDistance < 50.0f) ? 0.0f : ((hitDistance < 150.0f) ? 1.0f : ((hitDistance < 400.0f) ? 2.0f : ((hitDistance < 800.0f) ? 3.0f : ((hitDistance < 1300.0f) ? 4.0f : 5.0f))));
-            const float bandH = (rise < 5.0f) ? 0.0f : ((rise < 25.0f) ? 1.0f : ((rise < 75.0f) ? 2.0f : ((rise < 200.0f) ? 3.0f : ((rise < 500.0f) ? 4.0f : 5.0f))));
-            return float3(bandT / 5.0f, bandH / 5.0f, 0.0f);
-        }
-
-        if (f.hifi12.y > 8.5f) {
-            if (hitDistance < 0.0f) {
-                return float3(0.0f, 0.0f, 0.3f);
-            }
-            if (!inPicture) {
-                return float3(0.3f, 0.3f, 0.0f);
-            }
-            const float pictureDepth = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, lookUV, 0).a;
-            return (abs(pictureDepth - look.z) < 25.0f + look.z * 0.05f) ? float3(0.0f, 0.3f, 0.0f) : ((pictureDepth < look.z) ? float3(0.3f, 0.0f, 0.0f) : float3(0.3f, 0.0f, 0.3f));
-        }
-
-        if (hitDistance >= 0.0f) {
-            // Only a spot the camera really sees. Guessing the rest from the picture's edge drew long streaks across the water.
-            if (inPicture) {
-                // A second ray from the camera: nothing in the way means the picture has that spot.
-                const float3 hitPoint = origin + R * hitDistance;
-                const float3 toHit = hitPoint - f.camera.xyz;
-                const float seenFrom = length(toHit);
-                if (jfgRayDistance(f.camera.xyz, toHit / seenFrom, seenFrom - 6.0f) < 0.0f) {
-                    mirrored = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, lookUV, 0).rgb;
-                }
-            }
-        }
-        else if (inPicture) {
-            const float4 seen = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, lookUV, 0);
-            if (seen.a > 12000.0f) {
-                mirrored = seen.rgb;
-            }
+        const float Reach = 4000.0f;
+        const JfgHit hit = jfgTraceSolid(origin, R, Reach, f);
+        // Far above the water it's the level's stray polygons (about 3000 units over level 47), not its surroundings.
+        if ((hit.t >= 0.0f) && (R.y * hit.t < 1500.0f)) {
+            mirrored = lerp(jfgHitColor(hit, origin, R, levelAmbient, f), mirrored, smoothstep(Reach * 0.7f, Reach, hit.t));
         }
     }
 #endif
-    // What's mirrored stays within what paper-white can show, or the sun in the sky picture washes out all that's under the water.
+    // What's mirrored stays within what paper-white can show, or a bright sky washes out all that's under the water.
     mirrored = min(mirrored, 1.2f);
 
-    // Held below a full mirror, and steeper ripples than the normal's own, so the sky's reflection breaks up instead of lying as one sheet.
+    // How much it mirrors: little looking down, most of it skimming the surface (Schlick, 2 % head-on). Steeper ripples than the
+    // normal's own, so the sky's reflection breaks up instead of lying as one sheet.
     const float cosView = saturate(dot(normalize(n * float3(2.0f, 1.0f, 2.0f)), V));
-    const float fresnel = min(saturate((0.05f + 0.95f * pow(1.0f - cosView, 3.5f)) * f.hifi11.y), 0.7f);
+    const float fresnel = min(saturate((0.02f + 0.98f * pow(1.0f - cosView, 5.0f)) * f.hifi11.y), 0.8f);
     if ((f.hifi12.y > 2.5f) && (f.hifi12.y < 5.5f)) {
         return (f.hifi12.y < 3.5f) ? body : ((f.hifi12.y < 4.5f) ? mirrored : fresnel.xxx);
     }
 
     float3 result = lerp(body, mirrored, fresnel);
 
-    // Foam along the shore, broken up, drifting a little.
+    // Foam where the view meets something just under the surface: the shore, a rock, legs. Broken up, drifting a little.
     if (f.hifi11.z > 0.0f) {
         const float t = f.hifi4.x * f.hifi9.z * 0.25f;
-        const float broken = jfgWaterNoise(p.xz / 11.0f + t) * 0.5f + jfgWaterNoise(p.xz / 4.3f - t) * 0.3f + jfgWaterNoise(p.xz / 1.7f + t * 2.0f) * 0.2f;
-        const float edge = 1.0f - saturate(depth / (0.6f * f.hifi11.z));
-        const float foam = smoothstep(0.8f - edge * 0.45f, 1.1f - edge * 0.45f, broken) * edge * step(zWater, under.a); // not where the bank stands at the surface
-        result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.6f, foam * 0.35f);
+        const float broken = jfgWaterNoise(p.xz / 5.0f + t) * 0.45f + jfgWaterNoise(p.xz / 1.9f - t) * 0.35f + jfgWaterNoise(p.xz / 0.7f + t * 2.0f) * 0.2f;
+        const float edge = 1.0f - saturate(depth / (4.0f * f.hifi11.z));
+        const float foam = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
+        result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f, foam * 0.7f);
     }
 
-    // Sun glints: far brighter than white, so bloom takes them.
+    // Sun glints: far brighter than white, so bloom takes them. Sparkles around the sun's reflection, not one blob sliding over
+    // the water: facets fixed to the world, a few pixels across at any distance (their size doubles as a pixel covers more
+    // water, each size fading into the next; at one fixed size they were white blocks up close and noise far off).
     if (f.hifi12.x > 0.0f) {
-        // Tiny facets of the world, so it's sparkles around the sun's reflection, not one blob sliding over the water.
         const float nh = saturate(dot(n, normalize(V + f.sunDir.xyz)));
-        const float facet = jfgWaterNoise(p.xz / 1.3f + f.hifi4.x * f.hifi9.z * 0.6f);
-        result += sunLight * pow(nh, 500.0f) * smoothstep(0.72f, 0.92f, facet) * 18.0f * f.hifi12.x;
+        const float lod = log2(max(footprint / 0.12f, 1.0f));
+        const float cell = 0.35f * exp2(floor(lod));
+        const float2 drift = f.hifi4.x * f.hifi9.z * float2(0.5f, 0.3f);
+        const float facet = lerp(jfgWaterNoise(p.xz / cell + drift), jfgWaterNoise(p.xz / (cell * 2.0f) + drift), frac(lod));
+        result += sunLight * pow(nh, 400.0f) * smoothstep(0.75f, 0.95f, facet) * 10.0f * f.hifi12.x;
     }
 
     return result;
@@ -1619,9 +1776,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             }
         }
 
-        if (jfgHifiWaterHere) {
+        if ((jfgFrame[0].hifi12.y > 10.5f) && (jfgFrame[0].hifi12.y < 11.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd()) {
+            resultColor.rgb = jfgHifiWaterHere ? float3(0.0f, saturate((jfgFlatNormal.y - 0.7f) / 0.3f) * 0.3f + 0.05f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f) : float3(0.3f, 0.0f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f);
+            resultAlpha.a = 1.0f;
+        }
+        else if (jfgHifiWaterHere) {
             // It replaces what is behind it with the copy of the scene it read, so it covers fully; the game's colour is its tint.
-            resultColor.rgb = jfgHifiWater(vertexWorldPos.xyz, vertexPosition.xy, resultColor.rgb);
+            resultColor.rgb = jfgHifiWater(vertexWorldPos.xyz, vertexPosition.xy, resultColor.rgb, float(gConstants.padding.x >> 24) / 128.0f);
             resultAlpha.a = 1.0f;
         }
 

@@ -167,6 +167,7 @@ namespace RT64 {
         uint32_t jfgCutTiles;
         uint32_t jfgSceneTexcoords;
         uint32_t jfgScenePositions;
+        uint32_t jfgSceneColors;
         uint32_t gLinearWrapWrapSampler;
         uint32_t gLinearWrapMirrorSampler;
         uint32_t gLinearWrapClampSampler;
@@ -258,6 +259,7 @@ namespace RT64 {
             jfgGrass = builder.addStructuredBuffer(81); // High Fidelity's blades (HifiGrass.hlsl)
             jfgWaterPicture = builder.addTexture(82); // the scene under High Fidelity's water, its depth in alpha (RasterPS)
             jfgFog = builder.addStructuredBuffer(83); // High Fidelity's air: the fog grid, light and what's left of the view (JfgFogCS.hlsl)
+            jfgSceneColors = raytracing ? builder.addByteAddressBuffer(84) : 0; // the scene's vertex colours, for what water's reflection rays hit (RasterPS)
             gLinearWrapWrapSampler = builder.addImmutableSampler(7, samplerLibrary.linear.wrapWrap.get());
             gLinearWrapMirrorSampler = builder.addImmutableSampler(8, samplerLibrary.linear.wrapMirror.get());
             gLinearWrapClampSampler = builder.addImmutableSampler(9, samplerLibrary.linear.wrapClamp.get());

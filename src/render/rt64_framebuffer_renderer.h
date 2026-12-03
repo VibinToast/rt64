@@ -138,6 +138,13 @@ namespace RT64 {
         std::vector<uint32_t> jfgShadowIndices;
         std::vector<uint32_t> jfgShadowCutIndices; // High Fidelity: alpha-tested casters, after the objects' (endFramebuffers)
         std::vector<uint32_t> jfgShadowCutTiles;   // ... and each of their triangles' tile
+        // High Fidelity: every triangle's tile, in jfgShadowIndices' order (the level's, the objects', the cut-outs'), so a
+        // ray can tell what it hit looks like (water's reflections). Bits 0-27 the tile (JfgNoTile: untextured), 28-29 its
+        // draw's palette mode (the other mode's textLUT), 30 a see-through surface of the level (water, light shafts).
+        static const uint32_t JfgNoTile = 0x0FFFFFFFU;
+        static const uint32_t JfgSeeThroughTile = 0x40000000U;
+        std::vector<uint32_t> jfgShadowTiles;
+        std::vector<uint32_t> jfgShadowObjectTiles;
         uint32_t jfgShadowObjectIndexCount = 0;    // how many of jfgShadowIndices are the objects'
         std::vector<uint32_t> jfgShadowObjectIndices; // characters' and objects' casters, put after the level's (endFramebuffers)
         uint32_t jfgShadowLevelIndexCount = 0; // ... how many of jfgShadowIndices are the level's
@@ -145,11 +152,11 @@ namespace RT64 {
             uint32_t start, end, transformsIndex;
             bool level;
             bool cut = false; // High Fidelity: alpha-tested
-            uint32_t tile = 0;
+            uint32_t tile = 0; // as jfgShadowTiles holds it
         };
         std::vector<JfgShadowCandidate> jfgShadowCandidates; // one framebuffer's (addFramebuffer)
         BufferPair jfgShadowIndicesBuffer;
-        BufferPair jfgShadowCutTilesBuffer;
+        BufferPair jfgShadowCutTilesBuffer; // jfgShadowTiles: every triangle's
         RenderIndexBufferView jfgShadowIndexView;
         std::vector<hlslpp::float4> jfgShadowLights; // xyz = where the shadows are thrown from, w = far
         hlslpp::float4 jfgSunShadow = { 0.0f, 0.0f, 0.0f, 0.0f }; // the directional light's map: centre, half size (0 = none)

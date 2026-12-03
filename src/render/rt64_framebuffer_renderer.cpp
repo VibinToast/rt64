@@ -103,7 +103,7 @@ void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std:
 }
 
 // High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints.
-std::atomic<float> rt64_jfg_hifi_water[13] = { 1.0f, 1.0f, 1.0f, 400.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+std::atomic<float> rt64_jfg_hifi_water[13] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 // High Fidelity's fire: on, flame glow, flame motion, soft edges, embers, smoke, heat haze, flicker; and the fires the port
 // found (flickering warm lights): x, y, z, brightness against average.
 // High Fidelity's air: on, amount, how fast it thins with height (units), sun shafts, forward lean (g), the fog grid's reach
@@ -407,6 +407,8 @@ namespace RT64 {
         hifiGrassData.clear();
         jfgShadowCutIndices.clear();
         jfgShadowCutTiles.clear();
+        jfgShadowTiles.clear();
+        jfgShadowObjectTiles.clear();
         jfgFrame++;
         renderIndicesVector.clear();
         rspSmoothNormalVector.clear();
@@ -3460,7 +3462,13 @@ namespace RT64 {
 
                             if (!jfgBeforeLevel && !triangles.vertexTestZ && shadowWorld && (shadowEnd > shadowStart) && (shadowEnd <= drawData.faceIndices.size())) {
                                 const bool jfgCut = (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (call.shaderDesc.otherMode.alphaCompare() != G_AC_NONE) && (call.callDesc.tileCount > 0);
-                                jfgShadowCandidates.push_back({ shadowStart, shadowEnd, proj.transformsIndex, call.callDesc.jfgLevel, jfgCut, call.callDesc.tileIndex });
+                                // What a ray needs to know about these triangles (jfgShadowTiles).
+                                // See-through: blended over what's behind it, depth-tested, writing none (a bed drawn without any depth is solid).
+                                const bool jfgSeeThrough = call.callDesc.jfgLevel && (call.shaderDesc.otherMode.zMode() == ZMODE_XLU) &&
+                                    call.shaderDesc.otherMode.zCmp() && !call.shaderDesc.otherMode.zUpd();
+                                const uint32_t jfgTile = ((call.callDesc.tileCount > 0) ? (call.callDesc.tileIndex & JfgNoTile) : JfgNoTile) |
+                                    (((call.shaderDesc.otherMode.textLUT() >> G_MDSFT_TEXTLUT) & 3U) << 28) | (jfgSeeThrough ? JfgSeeThroughTile : 0U);
+                                jfgShadowCandidates.push_back({ shadowStart, shadowEnd, proj.transformsIndex, call.callDesc.jfgLevel, jfgCut, jfgTile });
                             }
                             break;
                         }
@@ -3615,9 +3623,8 @@ namespace RT64 {
             if (keep) {
                 std::vector<uint32_t> &dst = c.cut ? jfgShadowCutIndices : (c.level ? jfgShadowIndices : jfgShadowObjectIndices);
                 dst.insert(dst.end(), drawData.faceIndices.begin() + c.start, drawData.faceIndices.begin() + c.end);
-                if (c.cut) {
-                    jfgShadowCutTiles.insert(jfgShadowCutTiles.end(), (c.end - c.start) / 3, c.tile);
-                }
+                std::vector<uint32_t> &dstTiles = c.cut ? jfgShadowCutTiles : (c.level ? jfgShadowTiles : jfgShadowObjectTiles);
+                dstTiles.insert(dstTiles.end(), (c.end - c.start) / 3, c.tile);
             }
         }
 
@@ -3955,13 +3962,17 @@ namespace RT64 {
         jfgShadowObjectIndices.clear();
         if (!jfgFrameData.empty()) {
             const float cutPart = float(((jfgShadowLevelIndexCount >= 3) ? 1 : 0) + ((jfgShadowObjectIndexCount >= 3) ? 1 : 0));
-            jfgFrameData[0].hifi2 = { jfgShadowCutIndices.empty() ? -1.0f : cutPart, float(jfgShadowIndices.size()), 0.0f, 0.0f };
+            jfgFrameData[0].hifi2 = { jfgShadowCutIndices.empty() ? -1.0f : cutPart, float(jfgShadowIndices.size()), float(jfgShadowLevelIndexCount), 0.0f };
         }
 
         jfgShadowIndices.insert(jfgShadowIndices.end(), jfgShadowCutIndices.begin(), jfgShadowCutIndices.end());
-        if (jfgShadowCutTiles.empty()) {
-            jfgShadowCutTiles.push_back(0);
-        }
+        // Every triangle's tile, in the same order.
+        jfgShadowTiles.resize(jfgShadowLevelIndexCount / 3, JfgNoTile);
+        jfgShadowTiles.insert(jfgShadowTiles.end(), jfgShadowObjectTiles.begin(), jfgShadowObjectTiles.end());
+        jfgShadowTiles.resize((jfgShadowLevelIndexCount + jfgShadowObjectIndexCount) / 3, JfgNoTile);
+        jfgShadowTiles.insert(jfgShadowTiles.end(), jfgShadowCutTiles.begin(), jfgShadowCutTiles.end());
+        jfgShadowTiles.resize(std::max(jfgShadowIndices.size() / 3, size_t(1)), JfgNoTile);
+        jfgShadowObjectTiles.clear();
 
         hifiGrassCount = uint32_t(hifiGrassData.size() / 3);
         if (hifiGrassData.empty()) {
@@ -3969,7 +3980,7 @@ namespace RT64 {
         }
 
         shaderUploads.push_back({ hifiGrassData.data(), { 0, hifiGrassData.size() }, sizeof(hlslpp::float4), RenderBufferFlag::STORAGE, { }, &hifiGrassBuffer });
-        shaderUploads.push_back({ jfgShadowCutTiles.data(), { 0, jfgShadowCutTiles.size() }, sizeof(uint32_t), RenderBufferFlag::STORAGE, { }, &jfgShadowCutTilesBuffer });
+        shaderUploads.push_back({ jfgShadowTiles.data(), { 0, jfgShadowTiles.size() }, sizeof(uint32_t), RenderBufferFlag::STORAGE, { }, &jfgShadowCutTilesBuffer });
 
         shaderUploads.push_back({ jfgShadowIndices.data(), { 0, jfgShadowIndices.size() }, sizeof(uint32_t),
             RenderBufferFlag::INDEX | (worker->device->getCapabilities().raytracing ? RenderBufferFlag::ACCELERATION_STRUCTURE_INPUT : RenderBufferFlag::NONE), { }, &jfgShadowIndicesBuffer });
@@ -4385,8 +4396,9 @@ namespace RT64 {
         }
 
         descCommonSet->setBuffer(descCommonSet->jfgSceneIndices, indices, uint64_t(jfgShadowIndices.size()) * sizeof(uint32_t));
-        descCommonSet->setBuffer(descCommonSet->jfgCutTiles, jfgShadowCutTilesBuffer.get(), uint64_t(jfgShadowCutTiles.size()) * sizeof(uint32_t));
+        descCommonSet->setBuffer(descCommonSet->jfgCutTiles, jfgShadowCutTilesBuffer.get(), uint64_t(jfgShadowTiles.size()) * sizeof(uint32_t));
         descCommonSet->setBuffer(descCommonSet->jfgSceneTexcoords, outputBuffers->genTexCoordBuffer.buffer.get(), outputBuffers->genTexCoordBuffer.allocatedSize);
+        descCommonSet->setBuffer(descCommonSet->jfgSceneColors, outputBuffers->shadedColBuffer.buffer.get(), outputBuffers->shadedColBuffer.allocatedSize);
         descCommonSet->setBuffer(descCommonSet->jfgScenePositions, worldPos, outputBuffers->jfgWorldPosBuffer.allocatedSize);
 
         RenderBottomLevelASBuildInfo bottomInfo;
