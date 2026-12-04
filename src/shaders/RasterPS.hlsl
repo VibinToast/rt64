@@ -1130,18 +1130,22 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     else
 #endif
     {
-        // Without ray tracing the bent ray goes on through the picture's distances, in steps, until it passes behind what the
-        // picture shows there close enough to count (a step far behind only passed under something standing in the water, a
-        // character or a post: on). The straight view's distance alone ended at what the straight view meets: under an
-        // island's edge, seen at a slant, that is the island's own foot just under the surface, and the water came out clear
-        // there, a band of lit rock under each island that the ray-traced presets don't have. Where the bent ray leaves the
-        // picture first, the straight view's distance as before.
+        // Without ray tracing the bent ray goes on through the picture's distances, in steps; the first step behind what the
+        // picture shows is halved back to where it crossed, which counts if the picture's distance there is the ray's (else
+        // it only passed behind something standing in the water, a character or a post: on). The straight view's distance
+        // alone ended at what the straight view meets: under an island's edge, seen at a slant, that is the island's own foot
+        // just under the surface, and the water came out clear there, a band of lit rock under each island that the
+        // ray-traced presets don't have. Where the bent ray leaves the picture first, or passed behind something and never
+        // came out, the straight view's distance as before. (Judged at the step itself, a bank sloping away under the water,
+        // which the steps cross deep, counted as nothing met: hard dark stripes of deep water along it, looking down.)
         const float behind = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).a;
         if (behind < zWater + 1500.0f) {
             along = max(behind - zWater, 0.0f) * dist / zWater;
         }
 
         float stepBefore = 0.0f;
+        bool stepWasInFront = true;
+        bool passedBehind = false;
         for (int i = 1; i <= 12; i++) {
             const float s = float(i) / 12.0f;
             const float t = MaxAlong * s * s;
@@ -1151,31 +1155,36 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
             }
 
             const float sceneQ = jfgWaterPicture.Load(int3(clamp(int2(q.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
-            if (q.z >= sceneQ) {
-                if ((q.z - sceneQ) < max(40.0f, q.z * 0.1f)) {
-                    // The last stretch halved down to the spot (the steps alone gave a few depths with hard edges between).
-                    float lo = stepBefore;
-                    float hi = t;
-                    for (int j = 0; j < 5; j++) {
-                        const float mid = (lo + hi) * 0.5f;
-                        const float3 m = jfgWaterProject(p + into * mid, aspect, f);
-                        const float sceneMid = jfgWaterPicture.Load(int3(clamp(int2(m.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
-                        if (m.z >= sceneMid) {
-                            hi = mid;
-                        }
-                        else {
-                            lo = mid;
-                        }
+            const bool stepInFront = q.z < sceneQ;
+            if (!stepInFront && stepWasInFront) {
+                float lo = stepBefore;
+                float hi = t;
+                for (int j = 0; j < 6; j++) {
+                    const float mid = (lo + hi) * 0.5f;
+                    const float3 m = jfgWaterProject(p + into * mid, aspect, f);
+                    const float sceneMid = jfgWaterPicture.Load(int3(clamp(int2(m.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
+                    if (m.z >= sceneMid) {
+                        hi = mid;
                     }
+                    else {
+                        lo = mid;
+                    }
+                }
 
+                const float3 met = jfgWaterProject(p + into * hi, aspect, f);
+                const float sceneMet = jfgWaterPicture.Load(int3(clamp(int2(met.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
+                if (abs(met.z - sceneMet) < max(15.0f, met.z * 0.05f)) {
                     along = (lo + hi) * 0.5f;
                     break;
                 }
+
+                passedBehind = true;
             }
 
+            stepWasInFront = stepInFront;
             stepBefore = t;
-            if (i == 12) {
-                along = MaxAlong; // nothing all the way: deep
+            if ((i == 12) && !passedBehind) {
+                along = MaxAlong; // in front of the picture all the way: deep
             }
         }
     }
