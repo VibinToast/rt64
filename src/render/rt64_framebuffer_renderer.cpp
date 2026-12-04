@@ -1056,6 +1056,8 @@ namespace RT64 {
                 //   drawn straight over the water while the fish they belong to was seen bent through it, a little off.
                 //   The turn before is two draws: what is at least half there writes depth (RASTER_JFG_SOLID), or the water
                 //   would take from the fin as much as from the bed far behind it; the rest (RASTER_JFG_FAINT) writes none.
+                //   Only for the level's own pieces and for what lies wholly under the water (jfgUnderSheet): a blast or smoke
+                //   that reaches out of it is drawn once, after the water.
                 if (waterEnd != (markerAt + 1)) {
                     thread_local std::vector<uint32_t> jfgBeforeWater;
                     thread_local std::vector<uint32_t> jfgUnderWater;
@@ -1071,7 +1073,7 @@ namespace RT64 {
                         if (seeThrough && (drawCall.triangles.shaderDesc.otherMode.zMode() == ZMODE_DEC)) {
                             jfgBeforeWater.emplace_back(*it);
                         }
-                        else if (seeThrough && jfgRayFrame && (drawCall.type == InstanceDrawCall::Type::IndexedTriangles)) {
+                        else if (seeThrough && jfgRayFrame && (drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && drawCall.triangles.jfgUnderSheet) {
                             if (drawCall.triangles.jfgDepthPipeline != nullptr) {
                                 jfgUnderWater.emplace_back(*it | JfgUnderWaterDraw | JfgSolidPartDraw);
                                 jfgUnderWater.emplace_back(*it | JfgUnderWaterDraw | JfgFaintPartDraw);
@@ -1595,6 +1597,14 @@ namespace RT64 {
             const uint32_t fires = uint32_t(std::clamp(rt64_jfg_hifi_fire_count.load(std::memory_order_relaxed), 0, 8));
             if ((hifiFirePipeline == nullptr) || !hifiFireWanted || (fires == 0) || (ssaoNear <= 0.0f)) {
                 return;
+            }
+
+            // Its heat haze adds the picture shifted by a few pixels less the picture as it is, read from the scene's copy.
+            // With water in the scene that copy is from before the water was drawn: over water the haze of a blast or a
+            // rocket's flame stamped an embossed image of the bed under the water onto its surface, seams of the bed's mesh and
+            // all. So the copy is taken again here, of the scene as it stands.
+            if (hifiWaterWanted) {
+                submitHifiWaterPicture();
             }
 
             interop::RasterParams fireParams = {};
@@ -3336,6 +3346,94 @@ namespace RT64 {
             }
         }
 
+        // JFG PORT: High Fidelity's water as it lies in this scene: the level's see-through triangles that face up or down (what
+        // RasterPS takes for water), for jfgUnderSheet below.
+        struct JfgWaterTriangle { float x[3], y[3], z[3]; };
+        thread_local std::vector<JfgWaterTriangle> jfgWaterTriangles;
+        jfgWaterTriangles.clear();
+        if (jfgPairHasLevel && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) {
+            for (uint32_t pr = 0; pr < fbPair.projectionCount; pr++) {
+                const Projection &proj = fbPair.projections[pr];
+                for (uint32_t d = 0; d < proj.gameCallCount; d++) {
+                    const GameCall &call = proj.gameCalls[d];
+                    if (!call.callDesc.jfgLevel || (call.shaderDesc.otherMode.zMode() != ZMODE_XLU) || call.shaderDesc.otherMode.zUpd()) {
+                        continue;
+                    }
+
+                    const size_t start = call.meshDesc.faceIndicesStart;
+                    for (size_t f = start; ((f + 2) < (start + size_t(call.callDesc.triangleCount) * 3)) && ((f + 2) < drawData.faceIndices.size()); f += 3) {
+                        JfgWaterTriangle t;
+                        bool whole = true;
+                        for (int k = 0; k < 3; k++) {
+                            const size_t v = size_t(drawData.faceIndices[f + k]) * 3;
+                            whole = whole && ((v + 2) < drawData.posFloats.size());
+                            if (whole) {
+                                t.x[k] = drawData.posFloats[v];
+                                t.y[k] = drawData.posFloats[v + 1];
+                                t.z[k] = drawData.posFloats[v + 2];
+                            }
+                        }
+
+                        if (whole) {
+                            const float ax = t.x[1] - t.x[0], ay = t.y[1] - t.y[0], az = t.z[1] - t.z[0];
+                            const float bx = t.x[2] - t.x[0], by = t.y[2] - t.y[0], bz = t.z[2] - t.z[0];
+                            const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+                            if ((ny * ny) > (0.49f * (nx * nx + ny * ny + nz * nz))) {
+                                jfgWaterTriangles.emplace_back(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Whether a see-through draw that is not the level's lies wholly under that water: its middle has water over it, and its
+        // top is under that water (two units to spare, for a fin that just breaks the surface). Only such a draw gets the
+        // two turns of drawOrder, which cut it along the surface pixel by pixel. That cut is right for a fin or a weed. It is
+        // wrong for the flat pictures a blast, smoke or a glow are made of, which stand for a cloud of it and reach under
+        // the surface only as pictures: a rocket's blast on the sea came out cut in two along a line across the screen, the
+        // lower part a hard bright patch (its stronger half written as if solid, so the water over it took nothing from it).
+        auto jfgUnderSheet = [&](const GameCall &call) {
+            float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+            const size_t start = call.meshDesc.faceIndicesStart;
+            for (size_t f = start; (f < (start + size_t(call.callDesc.triangleCount) * 3)) && (f < drawData.faceIndices.size()); f++) {
+                const size_t index = drawData.faceIndices[f];
+                if (((index * 3 + 2) >= drawData.posFloats.size()) || (index >= drawData.worldIndices.size()) || (drawData.worldIndices[index] >= drawData.worldTransforms.size())) {
+                    return false;
+                }
+
+                // Into the world (rows: world = x r0 + y r1 + z r2 + r3).
+                const hlslpp::float4x4 m = drawData.worldTransforms[drawData.worldIndices[index]];
+                const float x = drawData.posFloats[index * 3], y = drawData.posFloats[index * 3 + 1], z = drawData.posFloats[index * 3 + 2];
+                for (int axis = 0; axis < 3; axis++) {
+                    const float w = x * float(m[0][axis]) + y * float(m[1][axis]) + z * float(m[2][axis]) + float(m[3][axis]);
+                    lo[axis] = std::min(lo[axis], w);
+                    hi[axis] = std::max(hi[axis], w);
+                }
+            }
+
+            if (lo[0] > hi[0]) {
+                return false;
+            }
+
+            const float px = (lo[0] + hi[0]) * 0.5f, pz = (lo[2] + hi[2]) * 0.5f;
+            float waterY = -FLT_MAX;
+            for (const JfgWaterTriangle &t : jfgWaterTriangles) {
+                const float det = (t.z[1] - t.z[2]) * (t.x[0] - t.x[2]) + (t.x[2] - t.x[1]) * (t.z[0] - t.z[2]);
+                if (std::abs(det) < 1e-6f) {
+                    continue;
+                }
+
+                const float a = ((t.z[1] - t.z[2]) * (px - t.x[2]) + (t.x[2] - t.x[1]) * (pz - t.z[2])) / det;
+                const float b = ((t.z[2] - t.z[0]) * (px - t.x[2]) + (t.x[0] - t.x[2]) * (pz - t.z[2])) / det;
+                if ((a >= 0.0f) && (b >= 0.0f) && ((a + b) <= 1.0f)) {
+                    waterY = std::max(waterY, a * t.y[0] + b * t.y[1] + (1.0f - a - b) * t.y[2]);
+                }
+            }
+
+            return hi[1] < (waterY + 2.0f);
+        };
+
         auto jfgPanelSky = [&](const GameCall &call) {
             if (!call.callDesc.jfgLevel || call.shaderDesc.otherMode.zUpd() || call.shaderDesc.otherMode.zCmp() || (jfgZMax[0] < jfgZMin[0])) {
                 return false;
@@ -3347,7 +3445,11 @@ namespace RT64 {
             const float cx = (lo[0] + hi[0]) * 0.5f, cy = (lo[1] + hi[1]) * 0.5f, cz = (lo[2] + hi[2]) * 0.5f;
             // A shell around the level: reaching far beyond it (level 47's is 18000 units across, the level 5000).
             const float SkyOverhang = 2000.0f;
-            const bool outside = (hi[0] > jfgZMax[0] + SkyOverhang) || (lo[0] < jfgZMin[0] - SkyOverhang) || (hi[2] > jfgZMax[2] + SkyOverhang) || (lo[2] < jfgZMin[2] - SkyOverhang) || (cy > jfgZMax[1] + SkyOverhang);
+            // Or a wall of the shell by its own size, tall and wide: level 229 (open sea) reaches as far out as its shell on
+            // two sides, so the shell's lowest panels there passed as level and stood in the new sky as a painted rectangle.
+            const float SkyPanel = 1500.0f;
+            const bool outside = (hi[0] > jfgZMax[0] + SkyOverhang) || (lo[0] < jfgZMin[0] - SkyOverhang) || (hi[2] > jfgZMax[2] + SkyOverhang) || (lo[2] < jfgZMin[2] - SkyOverhang) || (cy > jfgZMax[1] + SkyOverhang) ||
+                (((hi[1] - lo[1]) > SkyPanel) && (std::max(hi[0] - lo[0], hi[2] - lo[2]) > SkyPanel));
             static const bool logPanels = getenv("RT64_JFG_DEBUG_SKY") != nullptr;
             static uint32_t logged = 0;
             if (logPanels && ((logged++ % 6000) < 60)) {
@@ -3557,6 +3659,14 @@ namespace RT64 {
                         {
                             const bool cvgAdd = (call.shaderDesc.otherMode.cvgDst() == CVG_DST_WRAP) || (call.shaderDesc.otherMode.cvgDst() == CVG_DST_SAVE);
                             triangles.jfgDepthPipeline = rasterShaderUber->getJfgRayPipeline(true, true, cvgAdd);
+                        }
+
+                        // The level's own see-through pieces always may lie under the water; anything else only where it does.
+                        triangles.jfgUnderSheet = call.callDesc.jfgLevel;
+                        if (!call.callDesc.jfgLevel && !jfgWaterTriangles.empty() && (proj.type == Projection::Type::Perspective) && (call.shaderDesc.otherMode.cycleType() != G_CYC_COPY) &&
+                            call.shaderDesc.otherMode.zCmp() && !call.shaderDesc.otherMode.zUpd() && (call.shaderDesc.otherMode.zMode() != ZMODE_DEC))
+                        {
+                            triangles.jfgUnderSheet = jfgUnderSheet(call);
                         }
                         
                         triangles.faceCount = call.callDesc.triangleCount;
