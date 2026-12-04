@@ -3887,6 +3887,14 @@ namespace RT64 {
                                 fprintf(stderr, "[RT64 JFG] sky draw: %u triangles\n", call.callDesc.triangleCount);
                             }
 
+                            // Ground the level draws without any depth (level 47's river bed): the scene's copy has it at the
+                            // sky's distance, which High Fidelity's water has to know where it has no rays to ask (RasterPS).
+                            if (call.callDesc.jfgLevel && !jfgBeforeLevel && (proj.type == Projection::Type::Perspective) && (call.callDesc.triangleCount > 0) &&
+                                !call.shaderDesc.otherMode.zCmp() && !call.shaderDesc.otherMode.zUpd())
+                            {
+                                jfgNoDepthGround = true;
+                            }
+
                             if (!jfgBeforeLevel && !triangles.vertexTestZ && shadowWorld && (shadowEnd > shadowStart) && (shadowEnd <= drawData.faceIndices.size())) {
                                 const bool jfgCut = (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (call.shaderDesc.otherMode.alphaCompare() != G_AC_NONE) && (call.callDesc.tileCount > 0);
                                 // What a ray needs to know about these triangles (jfgShadowTiles).
@@ -4452,6 +4460,7 @@ namespace RT64 {
             const float waterY = rt64_jfg_hifi_under_y.load(std::memory_order_relaxed);
             hifiUnderWater = (jfgFrameData[0].hifi9.x > 0.5f) && (hifiUnderPipeline != nullptr) && (underAt != 0) && (nowMs - underAt < 500) && (eye[1] < waterY);
             jfgFrameData[0].hifi21.z = hifiUnderWater ? 1.0f : 0.0f;
+            jfgFrameData[0].skyGround.w = jfgNoDepthGround ? 1.0f : 0.0f;
             jfgFrameData[0].hifi21.w = waterY;
         }
         else {
@@ -4459,11 +4468,13 @@ namespace RT64 {
             jfgFrameData[0].hifi9.x = 0.0f;
             jfgFrameData[0].hifi12.w = 0.0f;
             jfgFrameData[0].hifi21.z = 0.0f;
+            jfgFrameData[0].skyGround.w = 0.0f;
             hifiUnderWater = false;
         }
 
         jfgViewDrawData = nullptr;
         jfgViewTransforms = UINT32_MAX;
+        jfgNoDepthGround = false;
 
         uploadJfgMaterials(worker); // JFG PORT
 

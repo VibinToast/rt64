@@ -113,7 +113,8 @@ namespace interop {
         float4 skyHazeColor;// rgb = what colour the haze scatters, w = the painted gradient's curve (Godot's sky_curve)
         float4 skyTop;      // painted: rgb = the colour overhead, w = the sun glow's reach (radians)
         float4 skyHorizon;  // rgb = the colour at the horizon, w = the sun glow's curve (Godot's sun_curve)
-        float4 skyGround;   // rgb = the colour below the horizon, w = unused
+        float4 skyGround;   // rgb = the colour below the horizon, w = the level draws ground without any depth (1; a river's bed:
+                            // RasterPS jfgHifiWater without ray tracing)
         float4 skyGlow;     // rgb = the sun glow's colour x its strength, w = unused
     };
 

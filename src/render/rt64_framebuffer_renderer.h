@@ -176,6 +176,7 @@ namespace RT64 {
         bool jfgFrameHasCamera = false; // JFG PORT: this frame sent the level's camera (setJfgLights)
         RenderPipeline *ssaoRayPipeline = nullptr; // ray-traced ambient occlusion (SsaoPS with JFG_RAY_QUERY)
         const DrawData *jfgViewDrawData = nullptr; // the level's camera this frame (endFramebuffers)
+        bool jfgNoDepthGround = false; // the level drew ground without any depth this frame (JfgFrame skyGround.w; endFramebuffers)
         uint32_t jfgViewTransforms = UINT32_MAX;
         float jfgFrameWeight = 1.0f;
         std::unique_ptr<RenderBuffer> jfgProbeBuffer; // the indirect light's probes (recordJfgProbes)

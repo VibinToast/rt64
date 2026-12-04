@@ -990,14 +990,21 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
                 const float3 was = jfgWaterProject(origin + R * before, aspect, f);
                 const float x = lerp(was.x, at.x, saturate(was.y / max(was.y - at.y, 1e-4f)));
                 const float side = saturate(min(x, 1.0f - x) * 12.0f);
+                // Only what the top rows have that is something: where they show the sky (nothing drawn, the far plane's
+                // distance), the sky this ray really points at is the mirror image (jfgWaterSky), which the caller has.
+                // The top rows' sky is the sky low over the horizon, and the near water mirrors the sky high up.
                 float3 top = float3(0.0f, 0.0f, 0.0f);
+                float things = 0.0f;
                 for (int k = 0; k < 9; k++) {
                     const float2 tap = float2(saturate(x + (float(k % 3) - 1.0f) * 0.04f), (0.5f + float(k / 3) * 0.03f * size.y) / size.y);
-                    top += jfgWaterPicture.SampleLevel(gLinearClampClampSampler, tap, 0).rgb;
+                    const float4 seen = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, tap, 0);
+                    const float thing = 1.0f - smoothstep(9000.0f, 12000.0f, seen.a);
+                    top += seen.rgb * thing;
+                    things += thing;
                 }
 
                 kind = 2;
-                return float4(top / 9.0f, side * 0.7f);
+                return float4(top / max(things, 1e-3f), side * 0.7f * (things / 9.0f));
             }
 
             break;
@@ -1138,9 +1145,18 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         // ray-traced presets don't have. Where the bent ray leaves the picture first, or passed behind something and never
         // came out, the straight view's distance as before. (Judged at the step itself, a bank sloping away under the water,
         // which the steps cross deep, counted as nothing met: hard dark stripes of deep water along it, looking down.)
+        // With nothing behind the water within 1500 units: deep, as over open sea with no bed drawn, where the picture has
+        // the sky. Unless the level draws a bed without any depth (level 47's river; skyGround.w says so), which the
+        // picture's distances can't tell from the sky: there the 36 units or so assumed above, as ever. (That assumed depth
+        // stood everywhere at first. Where the steps below passed behind something nearer on screen and never met a bed, as
+        // over level 229's open sea beyond an island's sunken foot, the water stayed that shallow and showed the picture
+        // under it, the sky: flat patches of the sky's colour with straight edges, laid on the sea.)
         const float behind = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).a;
         if (behind < zWater + 1500.0f) {
             along = max(behind - zWater, 0.0f) * dist / zWater;
+        }
+        else if (f.skyGround.w < 0.5f) {
+            along = MaxAlong;
         }
 
         float stepBefore = 0.0f;
