@@ -2023,6 +2023,36 @@ RenderParams getRenderParams() {
 #   include "RenderParamsSpecConstants.hlsli"
 #endif
 
+// JFG PORT: High Fidelity's anti-aliasing: a moving thing's pixel (RASTER_JFG_MOTION) writes how far it moved since the frame
+// before, in the picture (uv), and its distance, which HifiTaa.hlsl checks against the scene's to know the pixel is still this
+// one's (a later draw behind it can write here too, as this runs before the depth test). From where the pixel's point is in
+// the world now and was then (RSPProcessCS), through this frame's camera and the one before (JfgFrame.taaPrev).
+RWTexture2D<float4> jfgMotion : register(u88, space0);
+
+LIBRARY_EXPORT void RasterMotion(float4 vertexPosition, float4 worldPos, float4 prevWorldPos) {
+    if (((gConstants.padding.x & RASTER_JFG_MOTION) == 0) || (worldPos.w < 0.5f) || (prevWorldPos.w < 0.5f)) {
+        return;
+    }
+
+    const JfgFrame f = jfgFrame[0];
+    const float aspect = f.taa2.z;
+    const float tanHalf = f.reflect.z;
+    const float prevTanHalf = f.taa2.x;
+    if ((aspect <= 0.0f) || (tanHalf <= 0.0f) || (prevTanHalf <= 0.0f)) {
+        return;
+    }
+
+    const float3 now = f.worldToView[0].xyz * worldPos.x + f.worldToView[1].xyz * worldPos.y + f.worldToView[2].xyz * worldPos.z + f.worldToView[3].xyz;
+    const float3 then = f.taaPrev[0].xyz * prevWorldPos.x + f.taaPrev[1].xyz * prevWorldPos.y + f.taaPrev[2].xyz * prevWorldPos.z + f.taaPrev[3].xyz;
+    if ((now.z > -1e-3f) || (then.z > -1e-3f)) {
+        return;
+    }
+
+    const float2 nowUv = float2(now.x / (-now.z * aspect * tanHalf) * 0.5f + 0.5f, 0.5f - now.y / (-now.z * tanHalf) * 0.5f);
+    const float2 thenUv = float2(then.x / (-then.z * aspect * prevTanHalf) * 0.5f + 0.5f, 0.5f - then.y / (-then.z * prevTanHalf) * 0.5f);
+    jfgMotion[int2(vertexPosition.xy)] = float4(thenUv - nowUv, vertexPosition.z, 1.0f); // its depth as the depth buffer has it
+}
+
 #if defined(DYNAMIC_RENDER_PARAMS) || defined(SPEC_CONSTANT_RENDER_PARAMS)
 void PSMain(
       in float4 vertexPosition : SV_POSITION
@@ -2033,6 +2063,7 @@ void PSMain(
 #endif
     , in float4 vertexWorldPos : TEXCOORD1 // JFG PORT: last, as in RasterVS
     , in float4 vertexWorldNorm : TEXCOORD2
+    , in float4 vertexPrevWorldPos : TEXCOORD3
 #if defined(DYNAMIC_RENDER_PARAMS)
     , bool isFrontFace : SV_IsFrontFace
 #endif
@@ -2052,6 +2083,8 @@ void PSMain(
     if (!RasterPS(getRenderParams(), vertexPosition, vertexUV, vertexSmoothColor, vertexFlatColor, vertexWorldPos, vertexWorldNorm, isFrontFace, resultColor, resultAlpha)) {
         discard;
     }
+
+    RasterMotion(vertexPosition, vertexWorldPos, vertexPrevWorldPos); // JFG PORT
 
     pixelColor = resultColor;
     pixelAlpha = resultAlpha;

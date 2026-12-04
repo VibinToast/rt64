@@ -17,8 +17,10 @@ ByteAddressBuffer jfgWorldPos : register(t68, space0);
 // ... and a character's normal in the world (jfgWorldNormBuffer; w = object slot + 1, 0 = not a character, 255 = the
 // level's smooth direction).
 ByteAddressBuffer jfgWorldNorm : register(t71, space0);
+// ... and where it was in the world the frame before (RSPProcessCS's jfgPrevWorldPosBuffer), for motion vectors.
+ByteAddressBuffer jfgPrevWorldPos : register(t87, space0);
 
-LIBRARY_EXPORT void RasterVS(const RenderParams rp, in float4 iPosition, in float2 iUV, in float4 iColor, in uint iVertexId, out float4 oPosition, out float2 oUV, out float4 oSmoothColor, out float4 oFlatColor, out float4 oWorldPos, out float4 oWorldNorm) {
+LIBRARY_EXPORT void RasterVS(const RenderParams rp, in float4 iPosition, in float2 iUV, in float4 iColor, in uint iVertexId, out float4 oPosition, out float2 oUV, out float4 oSmoothColor, out float4 oFlatColor, out float4 oWorldPos, out float4 oWorldNorm, out float4 oPrevWorldPos) {
     float4 ndcPos = iPosition;
     
     // Skip any sort of transformation on the coordinates when rendering rects.
@@ -48,9 +50,13 @@ LIBRARY_EXPORT void RasterVS(const RenderParams rp, in float4 iPosition, in floa
     // JFG PORT: w = 1 marks a valid world position (indexed draws only).
     oWorldPos = float4(0.0f, 0.0f, 0.0f, 0.0f);
     oWorldNorm = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    oPrevWorldPos = float4(0.0f, 0.0f, 0.0f, 0.0f);
     if (gConstants.padding.x & RASTER_JFG_INDEXED) {
         oWorldPos = float4(asfloat(jfgWorldPos.Load3(iVertexId * 16)), 1.0f);
         oWorldNorm = asfloat(jfgWorldNorm.Load4(iVertexId * 16));
+        if (gConstants.padding.x & RASTER_JFG_MOTION) {
+            oPrevWorldPos = float4(asfloat(jfgPrevWorldPos.Load3(iVertexId * 16)), 1.0f);
+        }
     }
 }
 
@@ -77,11 +83,12 @@ void VSMain(
 #endif
     , out float4 oWorldPos : TEXCOORD1 // JFG PORT: last, so the interface locations match RasterPS's
     , out float4 oWorldNorm : TEXCOORD2
+    , out float4 oPrevWorldPos : TEXCOORD3
 )
 {
 #if !defined(DYNAMIC_RENDER_PARAMS) && !defined(VERTEX_FLAT_COLOR)
     float4 oFlatColor;
 #endif
-    RasterVS(getRenderParams(), iPosition, iUV, iColor, iVertexId, oPosition, oUV, oSmoothColor, oFlatColor, oWorldPos, oWorldNorm);
+    RasterVS(getRenderParams(), iPosition, iUV, iColor, iVertexId, oPosition, oUV, oSmoothColor, oFlatColor, oWorldPos, oWorldNorm, oPrevWorldPos);
 }
 #endif

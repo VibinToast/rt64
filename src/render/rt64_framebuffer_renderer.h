@@ -195,6 +195,8 @@ namespace RT64 {
         // High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): its result kept for the next frame (t86), this frame's jitter
         // (pixels), and the camera of the frame before.
         std::unique_ptr<RenderTexture> hifiTaaHistory;
+        std::unique_ptr<RenderTexture> hifiTaaMotion; // how far moving things' pixels moved (u88: RasterPS writes, HifiTaa.hlsl reads and clears)
+        float hifiTaaAspect = 0.0f; // the main picture's aspect, for RasterMotion (JfgFrame.taa2.z)
         uint32_t hifiTaaWidth = 0;
         uint32_t hifiTaaHeight = 0;
         bool hifiTaaActive = false;

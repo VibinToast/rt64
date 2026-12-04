@@ -14,9 +14,9 @@
 //
 // Written over the scene with alpha left as it was (the copy's alpha is its distance).
 //
-// Parameters (RasterParams): padding.x = the view's aspect (as a float).
+// Parameters (RasterParams): padding.x = the view's aspect (as a float), screenScale = near, far.
 // JFG_HIFI_WATER_DEBUG=40: the pass's state (red: on, green: starting afresh); 41: how far each pixel's point moved since
-// last frame (red: 1 pixel; green: the sky; blue: the history was clipped).
+// last frame (red: 1 pixel; green: by its own motion, a character or object; blue: the history was clipped).
 //
 
 #include "shared/rt64_raster_params.h"
@@ -27,6 +27,7 @@ SamplerState gLinearClampClampSampler : register(s15, space0);
 StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
 Texture2D<float4> jfgWaterPicture : register(t82, space0); // the scene now; alpha = distance along the view
 Texture2D<float4> jfgTaaHistory : register(t86, space0); // what this pass gave last frame
+RWTexture2D<float4> jfgMotion : register(u88, space0); // how far moving things' pixels moved (RasterMotion): uv, distance, written
 
 #ifdef TAA_VS
 void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION) {
@@ -79,8 +80,24 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     const float2 size = float2(width, height);
     const int2 pixel = clamp(int2(pos.xy), int2(0, 0), int2(width, height) - 1);
     const float4 now = jfgWaterPicture.Load(int3(pixel, 0));
+    // A moving thing's own motion, when it is still what this pixel shows (its distance is the scene's). Cleared for the
+    // next frame as it's read.
+    const float4 motion = jfgMotion[pixel];
+    jfgMotion[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    // (Its depth turned into a distance the way the scene's copy turned the depth buffer's: screenScale = near, far.)
+    const float nearZ = gConstants.screenScale.x;
+    const float farZ = gConstants.screenScale.y;
+    const float motionDistance = (2.0f * nearZ * farZ) / ((farZ + nearZ) - (motion.z * 2.0f - 1.0f) * (farZ - nearZ));
+    const bool ownMotion = (motion.w > 0.5f) && (abs(motionDistance - now.a) < max(0.02f * now.a, 1.0f));
     if (f.hifi12.y == 40.0f) {
         return float4(f.taa.z, f.taa.w, 0.25f, 1.0f);
+    }
+    else if (f.hifi12.y == 42.0f) { // 42: red where a moving thing wrote its motion, green where it's used (its distance is the scene's)
+        return float4((motion.w > 0.5f) ? 1.0f : 0.0f, ownMotion ? 1.0f : 0.0f, 0.0f, 1.0f);
+    }
+    else if (f.hifi12.y == 43.0f) { // 43: where written, how far its distance is from the scene's (green: the same, red: 10 % off)
+        const float off = saturate(abs(motionDistance - now.a) / max(now.a, 1.0f) * 10.0f);
+        return (motion.w > 0.5f) ? float4(off, 1.0f - off, 0.0f, 1.0f) : float4(0.0f, 0.0f, 0.0f, 1.0f);
     }
 
     if ((f.taa.z < 0.5f) || (f.taa.w > 0.5f)) {
@@ -127,13 +144,13 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     const float3 world = f.viewToWorld[0].xyz * view.x + f.viewToWorld[1].xyz * view.y + f.viewToWorld[2].xyz * view.z + f.viewToWorld[3].xyz;
     const float3 previousView = f.taaPrev[0].xyz * world.x + f.taaPrev[1].xyz * world.y + f.taaPrev[2].xyz * world.z + f.taaPrev[3].xyz;
 
-    if (previousView.z > -1e-3f) {
+    if ((previousView.z > -1e-3f) && !ownMotion) {
         return float4(now.rgb, 1.0f);
     }
 
     const float previousTanHalf = f.taa2.x;
     const float2 previousNdc = float2(previousView.x / (-previousView.z * aspect * previousTanHalf), previousView.y / (-previousView.z * previousTanHalf));
-    const float2 previousUv = float2(previousNdc.x * 0.5f + 0.5f, 0.5f - previousNdc.y * 0.5f);
+    const float2 previousUv = ownMotion ? (middle / size + motion.xy) : float2(previousNdc.x * 0.5f + 0.5f, 0.5f - previousNdc.y * 0.5f);
     if (any(previousUv < 0.0f) || any(previousUv > 1.0f)) {
         return float4(now.rgb, 1.0f); // it wasn't in the picture
     }
@@ -152,7 +169,7 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     const float3 current = taaToYCoCg(taaSqueeze(max(now.rgb, 0.0f)));
     const float3 blended = lerp(clipped, current, amount);
     if (f.hifi12.y == 41.0f) {
-        return float4(saturate(moved), 0.0f, (outside > 1.0f) ? 0.5f : 0.0f, 1.0f);
+        return float4(saturate(moved), ownMotion ? 1.0f : 0.0f, (outside > 1.0f) ? 0.5f : 0.0f, 1.0f);
     }
 
     return float4(taaUnsqueeze(saturate(taaFromYCoCg(blended))), 1.0f);

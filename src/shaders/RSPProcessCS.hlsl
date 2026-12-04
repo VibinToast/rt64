@@ -43,6 +43,8 @@ RWStructuredBuffer<float4> dstCol : register(u21);
 RWStructuredBuffer<float4> dstWorldPos : register(u22); // JFG PORT: the world position, for the raster shaders (RasterVS)
 Buffer<uint> srcJfgNormals : register(t23);            // JFG PORT: a character's normal (s8 x, y, z) and slot + 1
 RWStructuredBuffer<float4> dstWorldNorm : register(u24); // ... turned into the world: xyz, w = slot + 1 (0 = none)
+StructuredBuffer<float4x4> prevWorldTransforms : register(t25); // JFG PORT: the matrices at the frame before's weight
+RWStructuredBuffer<float4> dstPrevWorldPos : register(u26);     // ... and where the vertex was in the world then (motion vectors)
 
 [numthreads(GROUP_SIZE, 1, 1)]
 void CSMain(uint vertexIndex : SV_DispatchThreadID) {
@@ -69,6 +71,15 @@ void CSMain(uint vertexIndex : SV_DispatchThreadID) {
     const float4 framePos = float4(pos - vel * (1.0f - gConstants.curFrameWeight), 1.0f);
     float4 tfPos = mul(mul(viewProjMat, worldMat), framePos);
     dstWorldPos[vertexOffsetIndex] = float4(mul(worldMat, framePos).xyz, 1.0f); // JFG PORT
+    // JFG PORT: where it was in the frame drawn before this one: its position at that frame's weight (0 at the start of a game
+    // frame: the last one's pose), through the matrices at that weight. prevFrameWeight < 0: none to go by (where it is now).
+    if (gConstants.prevFrameWeight >= 0.0f) {
+        const float4 prevFramePos = float4(pos - vel * (1.0f - gConstants.prevFrameWeight), 1.0f);
+        dstPrevWorldPos[vertexOffsetIndex] = float4(mul(prevWorldTransforms[transformIndex], prevFramePos).xyz, 1.0f);
+    }
+    else {
+        dstPrevWorldPos[vertexOffsetIndex] = float4(mul(worldMat, framePos).xyz, 1.0f);
+    }
 
     // JFG PORT: a character's normal is in its joint's space, as its position: the joint's matrix turns it. The level's
     // smooth directions (top byte 0xFF) are turned the same way, by the level's matrix.

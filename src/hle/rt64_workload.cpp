@@ -254,6 +254,7 @@ namespace RT64 {
         updateOutputBuffer(worker, outputBuffers.jfgWorldPosBuffer, vertexCount * sizeof(float) * 4, // JFG PORT: also ray-traced shadows' input
             worker->device->getCapabilities().raytracing ? RenderBufferFlag::ACCELERATION_STRUCTURE_INPUT : RenderBufferFlag::NONE);
         updateOutputBuffer(worker, outputBuffers.jfgWorldNormBuffer, vertexCount * sizeof(float) * 4);
+        updateOutputBuffer(worker, outputBuffers.jfgPrevWorldPosBuffer, vertexCount * sizeof(float) * 4);
         updateOutputBuffer(worker, outputBuffers.worldNormBuffer, vertexCount * sizeof(float) * 4);
         updateOutputBuffer(worker, outputBuffers.worldVelBuffer, vertexCount * sizeof(float) * 4);
         updateOutputBuffer(worker, outputBuffers.testZIndexBuffer, extended.testZIndexCount * sizeof(uint32_t), RenderBufferFlag::INDEX | RenderBufferFlag::STORAGE);

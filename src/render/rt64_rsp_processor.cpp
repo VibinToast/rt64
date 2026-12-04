@@ -50,6 +50,10 @@ namespace RT64 {
         processSet->setBuffer(processSet->dstWorldPos, p.outputBuffers->jfgWorldPosBuffer.buffer.get(), RenderBufferStructuredView(sizeof(float) * 4)); // JFG PORT
         processSet->setBuffer(processSet->srcJfgNormals, p.drawBuffers->jfgNormalsBuffer.get(), p.drawBuffers->jfgNormalsBuffer.getView(0));
         processSet->setBuffer(processSet->dstWorldNorm, p.outputBuffers->jfgWorldNormBuffer.buffer.get(), RenderBufferStructuredView(sizeof(float) * 4));
+        // JFG PORT: the previous matrices are only there for a frame matched to the one before (prevFrameWeight < 0 otherwise).
+        const RenderBuffer *prevWorld = (p.drawBuffers->prevWorldTransformsBuffer.get() != nullptr) ? p.drawBuffers->prevWorldTransformsBuffer.get() : p.drawBuffers->worldTransformsBuffer.get();
+        processSet->setBuffer(processSet->prevWorldTransforms, prevWorld, RenderBufferStructuredView(sizeof(interop::float4x4)));
+        processSet->setBuffer(processSet->dstPrevWorldPos, p.outputBuffers->jfgPrevWorldPosBuffer.buffer.get(), RenderBufferStructuredView(sizeof(float) * 4));
 
         const uint32_t modifyCount = drawData.modifyCount();
         modifyCB.modifyCount = modifyCount;
@@ -66,7 +70,8 @@ namespace RT64 {
                 RenderBufferBarrier(outputBuffers->genTexCoordBuffer.buffer.get(), RenderBufferAccess::WRITE),
                 RenderBufferBarrier(outputBuffers->shadedColBuffer.buffer.get(), RenderBufferAccess::WRITE),
                 RenderBufferBarrier(outputBuffers->jfgWorldPosBuffer.buffer.get(), RenderBufferAccess::WRITE), // JFG PORT
-                RenderBufferBarrier(outputBuffers->jfgWorldNormBuffer.buffer.get(), RenderBufferAccess::WRITE)
+                RenderBufferBarrier(outputBuffers->jfgWorldNormBuffer.buffer.get(), RenderBufferAccess::WRITE),
+                RenderBufferBarrier(outputBuffers->jfgPrevWorldPosBuffer.buffer.get(), RenderBufferAccess::WRITE)
             };
 
             RenderBufferBarrier afterBarriers[] = {
@@ -74,7 +79,8 @@ namespace RT64 {
                 RenderBufferBarrier(outputBuffers->genTexCoordBuffer.buffer.get(), RenderBufferAccess::READ),
                 RenderBufferBarrier(outputBuffers->shadedColBuffer.buffer.get(), RenderBufferAccess::READ),
                 RenderBufferBarrier(outputBuffers->jfgWorldPosBuffer.buffer.get(), RenderBufferAccess::READ), // JFG PORT
-                RenderBufferBarrier(outputBuffers->jfgWorldNormBuffer.buffer.get(), RenderBufferAccess::READ)
+                RenderBufferBarrier(outputBuffers->jfgWorldNormBuffer.buffer.get(), RenderBufferAccess::READ),
+                RenderBufferBarrier(outputBuffers->jfgPrevWorldPosBuffer.buffer.get(), RenderBufferAccess::READ)
             };
 
             const int dispatchCount = (processCB.vertexCount + ThreadGroupSize - 1) / ThreadGroupSize;

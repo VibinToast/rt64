@@ -170,6 +170,8 @@ namespace RT64 {
         uint32_t jfgSceneColors;
         uint32_t jfgRipples;
         uint32_t jfgTaaHistory;
+        uint32_t jfgPrevWorldPos;
+        uint32_t jfgMotion;
         uint32_t gLinearWrapWrapSampler;
         uint32_t gLinearWrapMirrorSampler;
         uint32_t gLinearWrapClampSampler;
@@ -264,6 +266,8 @@ namespace RT64 {
             jfgSceneColors = raytracing ? builder.addByteAddressBuffer(84) : 0; // the scene's vertex colours, for what water's reflection rays hit (RasterPS)
             jfgRipples = builder.addStructuredBuffer(85); // what disturbed High Fidelity's water lately (RasterPS, HifiSpray.hlsl)
             jfgTaaHistory = builder.addTexture(86); // what High Fidelity's anti-aliasing gave last frame (HifiTaa.hlsl)
+            jfgPrevWorldPos = builder.addByteAddressBuffer(87); // where each vertex was in the world the frame before (RasterVS)
+            jfgMotion = builder.addReadWriteTexture(88); // how far the pixels of moving things moved (RasterPS writes, HifiTaa.hlsl reads)
             gLinearWrapWrapSampler = builder.addImmutableSampler(7, samplerLibrary.linear.wrapWrap.get());
             gLinearWrapMirrorSampler = builder.addImmutableSampler(8, samplerLibrary.linear.wrapMirror.get());
             gLinearWrapClampSampler = builder.addImmutableSampler(9, samplerLibrary.linear.wrapClamp.get());
@@ -619,6 +623,8 @@ namespace RT64 {
         uint32_t dstWorldPos; // JFG PORT: see RSPProcessCS
         uint32_t srcJfgNormals;
         uint32_t dstWorldNorm;
+        uint32_t prevWorldTransforms; // JFG PORT: the matrices at the frame before's weight, for each vertex's position then
+        uint32_t dstPrevWorldPos;
 
         RSPProcessDescriptorSet(RenderDevice *device = nullptr) {
             builder.begin();
@@ -646,6 +652,8 @@ namespace RT64 {
             dstWorldPos = builder.addReadWriteStructuredBuffer(22);
             srcJfgNormals = builder.addFormattedBuffer(23);
             dstWorldNorm = builder.addReadWriteStructuredBuffer(24);
+            prevWorldTransforms = builder.addStructuredBuffer(25);
+            dstPrevWorldPos = builder.addReadWriteStructuredBuffer(26);
             builder.end();
 
             if (device != nullptr) {

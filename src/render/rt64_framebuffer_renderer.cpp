@@ -629,6 +629,7 @@ namespace RT64 {
         descCommonSet->setBuffer(descCommonSet->jfgLights, jfgLightsBuffer.get(), sizeof(interop::JfgLight) * jfgLights.size(), RenderBufferStructuredView(sizeof(interop::JfgLight)));
         descCommonSet->setBuffer(descCommonSet->jfgFrame, jfgFrameBuffer.get(), sizeof(interop::JfgFrame) * jfgFrameData.size(), RenderBufferStructuredView(sizeof(interop::JfgFrame)));
         descCommonSet->setBuffer(descCommonSet->jfgWorldNorm, outputBuffers->jfgWorldNormBuffer.buffer.get(), outputBuffers->jfgWorldNormBuffer.allocatedSize);
+        descCommonSet->setBuffer(descCommonSet->jfgPrevWorldPos, outputBuffers->jfgPrevWorldPosBuffer.buffer.get(), outputBuffers->jfgPrevWorldPosBuffer.allocatedSize);
         descCommonSet->setBuffer(descCommonSet->jfgObjects, jfgObjectsBuffer.get(), sizeof(interop::JfgObjectLight) * jfgObjects.size(), RenderBufferStructuredView(sizeof(interop::JfgObjectLight)));
         descCommonSet->setBuffer(descCommonSet->jfgGrass, hifiGrassBuffer.get(), sizeof(hlslpp::float4) * hifiGrassData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
         descCommonSet->setBuffer(descCommonSet->jfgRipples, jfgRippleBuffer.get(), sizeof(hlslpp::float4) * jfgRippleData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
@@ -1701,18 +1702,40 @@ namespace RT64 {
                 hifiTaaWidth = width;
                 hifiTaaHeight = height;
                 descCommonSet->setTexture(descCommonSet->jfgTaaHistory, hifiTaaHistory.get(), RenderTextureLayout::SHADER_READ);
+                if (hifiTaaMotion != nullptr) {
+                    bloomSnapshotRetired.emplace_back(std::move(hifiTaaMotion));
+                }
+
+                hifiTaaMotion = worker->device->createTexture(RenderTextureDesc::Texture2D(width, height, 1, RenderFormat::R16G16B16A16_FLOAT, RenderTextureFlag::STORAGE | RenderTextureFlag::UNORDERED_ACCESS));
+                if (hifiTaaMotion != nullptr) {
+                    hifiTaaMotion->setName("JFG TAA Motion");
+                    worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiTaaMotion.get(), RenderTextureLayout::GENERAL));
+                    descCommonSet->setTexture(descCommonSet->jfgMotion, hifiTaaMotion.get(), RenderTextureLayout::GENERAL);
+                }
+
                 fresh = true;
             }
+
+            hifiTaaAspect = float(width) / float(std::max(height, 1U));
 
             if (!fresh) {
                 submitHifiWaterPicture(false);
                 const float aspect = float(width) / float(std::max(height, 1U));
                 interop::RasterParams taaParams = {};
                 memcpy(&taaParams.padding.x, &aspect, sizeof(float));
+                taaParams.screenScale.x = ssaoNear;
+                taaParams.screenScale.y = ssaoFar;
+                if (hifiTaaMotion != nullptr) {
+                    worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiTaaMotion.get(), RenderTextureLayout::GENERAL)); // the scene's writes first
+                }
+
                 worker->commandList->setPipeline(hifiTaaPipeline);
                 worker->commandList->setScissors(RenderRect(0, 0, int32_t(width), int32_t(height)));
                 worker->commandList->setGraphicsPushConstants(0, &taaParams);
                 worker->commandList->drawInstanced(3, 1, 0, 0);
+                if (hifiTaaMotion != nullptr) {
+                    worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiTaaMotion.get(), RenderTextureLayout::GENERAL)); // cleared before the next frame writes
+                }
                 previousPipeline = nullptr;
                 previousScissor = RenderRect();
                 previousCallType = InstanceDrawCall::Type::Unknown;
@@ -2017,6 +2040,11 @@ namespace RT64 {
                     (jfgDebugShadow ? RASTER_JFG_DEBUG_SHADOW : 0) | ((jfgWaterSide & JfgUnderWaterDraw) ? RASTER_JFG_UNDER : 0) |
                     ((jfgWaterSide & JfgOverWaterDraw) ? RASTER_JFG_OVER : 0) | ((jfgWaterSide & JfgSolidPartDraw) ? RASTER_JFG_SOLID : 0) |
                     ((jfgWaterSide & JfgFaintPartDraw) ? RASTER_JFG_FAINT : 0) | (jfgShadows << 16) | (jfgAmbient << 24); // JFG PORT: see RasterVS, RasterPS
+                // JFG PORT: High Fidelity's anti-aliasing: characters and objects (not the level) that write depth say how they moved.
+                if (hifiTaaWanted && hifiScene && hifiLinear && (hifiTaaMotion != nullptr) && depthWrite && !triangles.jfgLevel &&
+                    (drawCall.type == InstanceDrawCall::Type::IndexedTriangles)) {
+                    rasterParams.padding.x |= RASTER_JFG_MOTION;
+                }
                 rasterParams.padding.y = jfgPixelLights ? (jfgLightCount | (jfgRemoverCount << 16)) : 0; // JFG PORT: lights, then switched-off ones
                 memcpy(&rasterParams.padding.z, &jfgFacing, sizeof(float));
                 worker->commandList->setGraphicsPushConstants(0, &rasterParams);
@@ -4313,7 +4341,7 @@ namespace RT64 {
                 }
 
                 jfgFrameData[0].taa = { hifiTaaJitter[0], hifiTaaJitter[1], taaOn ? 1.0f : 0.0f, fresh ? 1.0f : 0.0f };
-                jfgFrameData[0].taa2 = { fresh ? jfgViewTanHalfFovY : hifiTaaPrevTanHalf, std::clamp(rt64_jfg_hifi_taa[1].load(std::memory_order_relaxed), 0.02f, 1.0f), 0.0f, 0.0f };
+                jfgFrameData[0].taa2 = { fresh ? jfgViewTanHalfFovY : hifiTaaPrevTanHalf, std::clamp(rt64_jfg_hifi_taa[1].load(std::memory_order_relaxed), 0.02f, 1.0f), hifiTaaAspect, 0.0f };
                 for (uint32_t r = 0; r < 4; r++) {
                     for (uint32_t c = 0; c < 4; c++) {
                         hifiTaaPrevView[r * 4 + c] = float(view[r][c]);

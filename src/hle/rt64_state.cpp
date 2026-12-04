@@ -2065,7 +2065,7 @@ namespace RT64 {
             rspParams.drawData = &workload.drawData;
             rspParams.drawBuffers = &workload.drawBuffers;
             rspParams.outputBuffers = &workload.outputBuffers;
-            rspParams.prevFrameWeight = 0.0f;
+            rspParams.prevFrameWeight = -1.0f; // JFG PORT: no previous matrices here (RSPProcessCS)
             rspParams.curFrameWeight = 1.0f;
             rspProcessor->process(rspParams);
         }

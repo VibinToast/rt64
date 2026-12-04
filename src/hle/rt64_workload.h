@@ -192,6 +192,7 @@ namespace RT64 {
         // VertexProcessor rewrites worldPosBuffer.
         ComputedBuffer jfgWorldPosBuffer;
         ComputedBuffer jfgWorldNormBuffer; // JFG PORT: a character's normal in the world, w = object slot + 1 (or 0)
+        ComputedBuffer jfgPrevWorldPosBuffer; // JFG PORT: ... and where each vertex was in the world the frame before (motion vectors)
         ComputedBuffer worldNormBuffer;
         ComputedBuffer worldVelBuffer;
         ComputedBuffer testZIndexBuffer;
