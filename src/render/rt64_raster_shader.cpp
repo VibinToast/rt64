@@ -828,6 +828,11 @@ namespace RT64 {
             if ((grassVS != nullptr) && (grassPS != nullptr)) {
                 RenderGraphicsPipelineDesc grassDesc;
                 grassDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+                // A far blade narrower than a pixel is drawn wider and covers that much less of each pixel's samples
+                // (HifiGrass.hlsl): no shimmer from blades that are there one frame and gone the next. The alpha it
+                // gives for that isn't written.
+                grassDesc.renderTargetBlend[0].renderTargetWriteMask = uint8_t(RenderColorWriteEnable::RED) | uint8_t(RenderColorWriteEnable::GREEN) | uint8_t(RenderColorWriteEnable::BLUE);
+                grassDesc.alphaToCoverageEnabled = (multisampling.sampleCount > 1);
                 grassDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
                 grassDesc.renderTargetCount = 1;
                 grassDesc.cullMode = RenderCullMode::NONE;

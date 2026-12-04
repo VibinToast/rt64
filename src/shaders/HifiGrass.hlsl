@@ -4,7 +4,7 @@
 // which corner, and the blade comes from jfgGrass (three float4: root and height; colour and seed; push away from what stands there).
 //
 // Parameters (RasterParams): padding.x = aspect, padding.z = tan(half the vertical field of view) as floats,
-// screenScale.xy = near, far.
+// padding.y = the view's height in pixels (low 16 bits) and samples a pixel (high 16), screenScale.xy = near, far.
 //
 
 #include "shared/rt64_raster_params.h"
@@ -34,7 +34,7 @@ static const float2 Corners[BLADE_VERTICES] = {
 };
 
 void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out float3 oColor : COLOR0, out float3 oWorld : TEXCOORD0,
-    out float3 oRoot : TEXCOORD1, out float3 oNormal : TEXCOORD2, out float oAlong : TEXCOORD3) {
+    out float3 oRoot : TEXCOORD1, out float3 oNormal : TEXCOORD2, out float oAlong : TEXCOORD3, out float oCover : TEXCOORD4) {
     const JfgFrame f = jfgFrame[0];
     const float4 a = jfgGrass[(id / BLADE_VERTICES) * 3];
     const float4 b = jfgGrass[(id / BLADE_VERTICES) * 3 + 1];
@@ -56,10 +56,24 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     // Bent over by what stands there, keeping about its length: the tip goes out and down, the root stays.
     const float pushed = length(push);
     const float3 bentOver = push * height * 1.3f * corner.y * (0.4f + 0.6f * corner.y);
-    const float3 world = a.xyz + float3(0.0f, corner.y * height * (1.0f - 0.7f * saturate(pushed * 1.6f)), 0.0f) + bentOver + lean + side * corner.x * clamp(height * 0.045f, 0.35f, 0.9f) * (1.0f + saturate(distance(a.xyz, f.camera.xyz) / 900.0f) * 2.0f);
-    const float3 v = f.worldToView[0].xyz * world.x + f.worldToView[1].xyz * world.y + f.worldToView[2].xyz * world.z + f.worldToView[3].xyz;
     const float aspect = asfloat(gConstants.padding.x);
     const float tanHalf = asfloat(gConstants.padding.z);
+    // How wide the blade is: with several samples a pixel, never under about a pixel and a half on screen, and what it
+    // was widened by it gives back in coverage (alpha to coverage), so a far blade is a faint, steady line rather than
+    // one that flickers in and out between pixels. Without, it widens with distance instead (thicker, but steady).
+    const float halfWidth = clamp(height * 0.045f, 0.35f, 0.9f);
+    const float samples = float(gConstants.padding.y >> 16);
+    const float viewHeight = float(gConstants.padding.y & 0xFFFF);
+    const float3 rootView = f.worldToView[0].xyz * a.x + f.worldToView[1].xyz * a.y + f.worldToView[2].xyz * a.z + f.worldToView[3].xyz;
+    const float pixelsPerUnit = viewHeight * 0.5f / (max(-rootView.z, 1.0f) * tanHalf);
+    float widen = 1.0f + saturate(distance(a.xyz, f.camera.xyz) / 900.0f) * 2.0f;
+    float cover = 1.0f;
+    if ((samples > 1.5f) && (viewHeight > 0.0f)) {
+        widen = max(0.75f / max(halfWidth * pixelsPerUnit, 1e-4f), 1.0f);
+        cover = 1.0f / widen;
+    }
+    const float3 world = a.xyz + float3(0.0f, corner.y * height * (1.0f - 0.7f * saturate(pushed * 1.6f)), 0.0f) + bentOver + lean + side * corner.x * halfWidth * widen;
+    const float3 v = f.worldToView[0].xyz * world.x + f.worldToView[1].xyz * world.y + f.worldToView[2].xyz * world.z + f.worldToView[3].xyz;
     const float n = gConstants.screenScale.x;
     const float fr = gConstants.screenScale.y;
     // A true clip position: a blade's corner behind the camera must be clipped, or it stretches over the whole screen.
@@ -71,6 +85,7 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     oRoot = a.xyz;
     oNormal = normalize(facing + float3(0.0f, 0.6f, 0.0f));
     oAlong = corner.y;
+    oCover = cover;
 }
 #else
 float rootLit(float3 root, JfgFrame f) {
@@ -91,7 +106,7 @@ float rootLit(float3 root, JfgFrame f) {
 }
 
 float4 PSMain(in float4 pos : SV_POSITION, in float3 color : COLOR0, in float3 world : TEXCOORD0, in nointerpolation float3 root : TEXCOORD1,
-    in float3 normal : TEXCOORD2, in float along : TEXCOORD3, in bool front : SV_IsFrontFace) : SV_TARGET {
+    in float3 normal : TEXCOORD2, in float along : TEXCOORD3, in float cover : TEXCOORD4, in bool front : SV_IsFrontFace) : SV_TARGET {
     const JfgFrame f = jfgFrame[0];
     const float3 n = normalize(front ? normal : -normal);
     const float3 toCamera = normalize(f.camera.xyz - world);
@@ -107,6 +122,6 @@ float4 PSMain(in float4 pos : SV_POSITION, in float3 color : COLOR0, in float3 w
     uint airWidth, airHeight;
     jfgWaterPicture.GetDimensions(airWidth, airHeight);
     const float4 air = jfgAirAt(pos.xy, float2(airWidth, airHeight), pos.w, f);
-    return float4(result * air.a + air.rgb, 1.0f);
+    return float4(result * air.a + air.rgb, cover); // the alpha only says how much of the pixel it covers
 }
 #endif

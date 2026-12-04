@@ -1581,6 +1581,9 @@ namespace RT64 {
             const float aspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
             memcpy(&grassParams.padding.x, &aspect, sizeof(float));
             memcpy(&grassParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
+            // The view's height in pixels and its samples a pixel, so far blades keep about a pixel and a half of width
+            // and give back what they don't cover through alpha to coverage (multisampled only).
+            grassParams.padding.y = (std::min(fbStorage->colorTarget->multisampling.sampleCount, 255U) << 16) | std::min(fbStorage->colorTarget->height, 65535U);
             grassParams.screenScale.x = ssaoNear;
             grassParams.screenScale.y = ssaoFar;
             worker->commandList->setPipeline(pipeline);
