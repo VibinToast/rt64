@@ -19,6 +19,10 @@
 #define RASTER_JFG_AIR          0x80 // High Fidelity: drawn after the air went over the solid scene, so it takes its own (JfgAir.hlsli)
 #define RASTER_JFG_UNLIT        0x20 // an object the game draws unlit (no lit model), seen through the level's camera:
                                      // lit like the level, facing from its own surface (rt64_jfg_unlit_objects)
+#define RASTER_JFG_UNDER        0x100 // High Fidelity's water: a see-through draw's turn before the water: only what is under it
+#define RASTER_JFG_OVER         0x200 // ... and its turn after the water: only what isn't
+#define RASTER_JFG_SOLID        0x400 // ... of the turn before: only what is at least half there (this draw writes depth)
+#define RASTER_JFG_FAINT        0x800 // ... of the turn before: only what is less than half there
 // padding.x bits 16-23: how dark the shadows of characters and objects are (0-255).
 // padding.x bits 24-31: the level's ambient, a scale on its own colours (128 = as the game, 0-255 = 0 to ~2).
 // padding.y: the frame's lights (low 16 bits) and shadow casters (high 16 bits) for the level lighting.

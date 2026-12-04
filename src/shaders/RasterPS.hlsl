@@ -304,7 +304,8 @@ struct JfgHit {
     bool level; // the level's own geometry (cut-outs go with it): its colours are painted light
 };
 
-JfgHit jfgTraceSolid(float3 origin, float3 dir, float tMax, JfgFrame f) {
+// levelOnly: characters and objects are passed through too (the water's bed: what swims over it isn't it).
+JfgHit jfgTraceSolidOf(float3 origin, float3 dir, float tMax, bool levelOnly, JfgFrame f) {
     JfgHit hit;
     hit.t = -1.0f;
     hit.first = 0;
@@ -320,7 +321,7 @@ JfgHit jfgTraceSolid(float3 origin, float3 dir, float tMax, JfgFrame f) {
         query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
         while (query.Proceed()) {
             if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-                if ((int(query.CandidateGeometryIndex()) != int(f.hifi2.x)) ||
+                if ((int(query.CandidateGeometryIndex()) != int(f.hifi2.x)) ? !levelOnly :
                     jfgCutSolid(query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), f)) {
                     query.CommitNonOpaqueTriangleHit();
                 }
@@ -347,6 +348,10 @@ JfgHit jfgTraceSolid(float3 origin, float3 dir, float tMax, JfgFrame f) {
     }
 
     return hit;
+}
+
+JfgHit jfgTraceSolid(float3 origin, float3 dir, float tMax, JfgFrame f) {
+    return jfgTraceSolidOf(origin, dir, tMax, false, f);
 }
 
 // A texture's colour where a ray hit it (the game's colours, not linear): a replacement at a blurry mipmap, as a mirror
@@ -933,6 +938,46 @@ float3 jfgWaterSky(float3 p, float3 dir, float3 skyLight, float3 sunLight, JfgFr
     return sky;
 }
 
+#ifdef JFG_RAY_QUERY
+// For a point under High Fidelity's water: how far towards the eye until the view comes out of the water (-1: it doesn't
+// pass through any, or something solid of the level stands between). Only the level is asked: its see-through surfaces
+// that face up or down are water. Tells a see-through draw's two turns apart (RASTER_JFG_UNDER, RASTER_JFG_OVER).
+float jfgWaterOver(float3 p, float3 eye, JfgFrame f) {
+    const float3 toEye = eye - p;
+    const float dist = length(toEye);
+    RayDesc ray;
+    ray.Origin = p;
+    ray.Direction = toEye / max(dist, 0.001f);
+    ray.TMin = 0.05f;
+    ray.TMax = min(dist, 4000.0f);
+    for (uint attempt = 0; attempt < 3; attempt++) {
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> query;
+        query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
+        query.Proceed();
+        if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+            return -1.0f;
+        }
+
+        const uint first = query.CommittedPrimitiveIndex() * 3; // the level's is the only opaque part, and the first
+        if ((jfgCutTiles.Load((first / 3) * 4) & JfgSeeThroughTile) == 0) {
+            return -1.0f;
+        }
+
+        const float3 a = asfloat(jfgScenePositions.Load3(jfgSceneIndices.Load(first * 4) * 16));
+        const float3 b = asfloat(jfgScenePositions.Load3(jfgSceneIndices.Load((first + 1) * 4) * 16));
+        const float3 c = asfloat(jfgScenePositions.Load3(jfgSceneIndices.Load((first + 2) * 4) * 16));
+        const float3 n = cross(b - a, c - a);
+        if (abs(n.y) > 0.7f * length(n)) {
+            return query.CommittedRayT();
+        }
+
+        ray.TMin = query.CommittedRayT() + 0.05f;
+    }
+
+    return -1.0f;
+}
+#endif
+
 float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbient) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
@@ -983,15 +1028,17 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 sunLight = sunHue * f.hifi.x * lit;
     const float3 skyLight = pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y;
 
-    // How far the view goes on through the water, bent down into it as it enters, before it meets the bed or anything in
-    // the water. A ray tells: the picture's depth can't, as some river beds write none (level 47's has none at all, and an
-    // assumed depth left no colour by depth and no shallows). Without ray tracing, the picture's depth where there is any.
+    // How far the view goes on through the water, bent down into it as it enters, before it meets the bed. A ray tells: the
+    // picture's depth can't, as some river beds write none (level 47's has none at all, and an assumed depth left no colour
+    // by depth and no shallows). The level alone: what swims or stands in the water is where the picture shows it (below),
+    // not where the bent ray meets it, which left a clear patch in a fish's shape beside each fish of level 122's deep pool.
+    // Without ray tracing, the picture's depth where there is any.
     const float3 into = refract(-V, up, 0.75f);
     const float MaxAlong = 900.0f;
     float along = 24.0f / max(-into.y, 0.3f);
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
-        const JfgHit bed = jfgTraceSolid(p, into, MaxAlong, f);
+        const JfgHit bed = jfgTraceSolidOf(p, into, MaxAlong, true, f);
         along = (bed.t >= 0.0f) ? bed.t : MaxAlong;
     }
     else
@@ -1012,13 +1059,29 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float2 bend = n.xz * (min(depth, 60.0f) * 0.8f * f.hifi11.x / (zWater * 2.0f * f.reflect.z)) * float2(1.0f / aspect, 1.0f);
     const float2 bentUV = uv + bend;
     float4 under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, bentUV, 0);
+    float2 underUV = bentUV;
     {
         const float2 bentNdc = float2(bentUV.x * 2.0f - 1.0f, 1.0f - bentUV.y * 2.0f);
         const float bentY = eye.y + (f.viewToWorld[0].y * bentNdc.x * aspect * f.reflect.z + f.viewToWorld[1].y * bentNdc.y * f.reflect.z - f.viewToWorld[2].y) * under.a;
         if (any(bentUV < 0.0f) || any(bentUV > 1.0f) || (under.a < zWater) || (bentY > p.y + 1.0f)) {
             under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0);
+            underUV = uv;
         }
     }
+
+    // The ray went on bent into the water; the picture shows what the straight view meets. Where that is nearer (a fish over
+    // a deep bed, a wall), the way through the water ends there: by the bed's distance, level 122's fish, 500 units over
+    // their pool's bed, were taken by the water altogether while their fins, drawn after it, lay on a blue sheet. (That one
+    // pixel's own distance, not a blend with its neighbours': next to something standing in front of the water a blend
+    // comes out too near, and its outline would stay clear of the water's colour.)
+#ifdef JFG_RAY_QUERY
+    if (f.hifi12.z > 0.5f) {
+        const float seen = jfgWaterPicture.Load(int3(clamp(int2(underUV * size), int2(0, 0), int2(size) - 1), 0)).a;
+        if (seen > zWater) {
+            along = min(along, (seen - zWater) * dist / zWater);
+        }
+    }
+#endif
 
     if ((f.hifi12.y > 5.5f) && (f.hifi12.y < 6.5f)) {
         return float3(saturate(along / 20.0f), saturate(along / 80.0f), saturate(along / 320.0f)) * 0.3f;
@@ -1094,7 +1157,18 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     if (f.hifi11.z > 0.0f) {
         const float t = f.hifi4.x * f.hifi9.z * 0.25f;
         const float broken = jfgWaterNoise(p.xz / 5.0f + t) * 0.45f + jfgWaterNoise(p.xz / 1.9f - t) * 0.35f + jfgWaterNoise(p.xz / 0.7f + t * 2.0f) * 0.2f;
-        const float edge = 1.0f - saturate(depth / (4.0f * f.hifi11.z));
+        // The view's way down meets a wall or a post a hair under the surface however deep the water beside it, which drew a
+        // thin broken white line along every waterline (and round anything standing in front of the water, where multisampling
+        // puts the surface's point inside it). So only where the bed straight below is that near as well.
+        const float foamReach = 4.0f * f.hifi11.z;
+        float shallow = depth;
+#ifdef JFG_RAY_QUERY
+        if ((f.hifi12.z > 0.5f) && (depth < foamReach)) {
+            const JfgHit down = jfgTraceSolid(p + float3(0.0f, 0.05f, 0.0f), float3(0.0f, -1.0f, 0.0f), foamReach + 0.05f, f);
+            shallow = (down.t >= 0.0f) ? max(depth, down.t - 0.05f) : foamReach;
+        }
+#endif
+        const float edge = 1.0f - saturate(shallow / foamReach);
         const float foam = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
         result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f, foam * 0.7f);
     }
@@ -1219,6 +1293,18 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
     }
     
+#ifdef JFG_RAY_QUERY
+    // JFG PORT: a see-through draw in a scene with High Fidelity's water has two turns (rt64_framebuffer_renderer.cpp): before
+    // the water takes its copy of the scene, what the water lies over, so the water bends and tints it with all else under
+    // it; after the water, the rest.
+    if ((gConstants.padding.x & (RASTER_JFG_UNDER | RASTER_JFG_OVER)) != 0) {
+        const bool wet = (vertexWorldPos.w > 0.5f) && (jfgWaterOver(vertexWorldPos.xyz, jfgFrame[0].viewToWorld[3].xyz, jfgFrame[0]) > 0.0f);
+        if (wet != ((gConstants.padding.x & RASTER_JFG_UNDER) != 0)) {
+            return false;
+        }
+    }
+#endif
+
     float2 ddxVertexUV = ddx(vertexUV);
     float2 ddyVertexUV = ddy(vertexUV);
     float2 lowResUV = vertexUV;
@@ -1677,14 +1763,24 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         blInputs.shadeAlpha = 0.0f;
     }
     resultColor = Blender::run(otherMode, rp.flags, blInputs, combinerColor, false);
+    // JFG PORT: a see-through draw's turn before High Fidelity's water is two draws: what is at least half there writes depth,
+    // which tells the water how far it is; the rest writes none.
+    if ((gConstants.padding.x & (RASTER_JFG_SOLID | RASTER_JFG_FAINT)) != 0) {
+        const bool solid = Blender::usesAlphaBlend(otherMode) && (resultColor.a >= 0.5f);
+        if (solid != ((gConstants.padding.x & RASTER_JFG_SOLID) != 0)) {
+            return false;
+        }
+    }
     if (!jfgPbr) {
         resultColor.rgb += jfgSpecular; // JFG PORT: shine goes on top of the texture, not into it
     }
 
     resultColor.rgb += jfgEmission * jfgFrame[0].maps.z; // JFG PORT: ... and so does an emission map's light
-    // JFG PORT: High Fidelity's water: blended, drawn as a see-through surface that writes no depth, actually see-through, and facing up.
+    // JFG PORT: High Fidelity's water: blended, drawn as a see-through surface that writes no depth, facing up. Not by how
+    // see-through each texel is: the game's water textures have opaque foam in them, which stayed as white patches of the old
+    // water swapping about on the new.
     const bool jfgHifiWaterHere = ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && (jfgFrame[0].hifi9.x > 0.5f) &&
-        (vertexWorldPos.w > 0.5f) && Blender::usesAlphaBlend(otherMode) && (otherMode.zMode() == ZMODE_XLU) && !otherMode.zUpd() && (resultColor.a < 0.9f) && (jfgFlatNormal.y > 0.7f);
+        (vertexWorldPos.w > 0.5f) && Blender::usesAlphaBlend(otherMode) && (otherMode.zMode() == ZMODE_XLU) && !otherMode.zUpd() && (jfgFlatNormal.y > 0.7f);
 #ifdef JFG_RAY_QUERY
     // JFG PORT: ray-traced reflections: on surfaces with a specular map (its strength, Schlick's Fresnel from 4 %) and on
     // water (the level's see-through surfaces facing up, Fresnel from 2 %, made more opaque where they reflect).
@@ -1880,6 +1976,14 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 
         if ((jfgFrame[0].hifi12.y > 10.5f) && (jfgFrame[0].hifi12.y < 11.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd()) {
             resultColor.rgb = jfgHifiWaterHere ? float3(0.0f, saturate((jfgFlatNormal.y - 0.7f) / 0.3f) * 0.3f + 0.05f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f) : float3(0.3f, 0.0f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f);
+            resultAlpha.a = 1.0f;
+        }
+        else if ((jfgFrame[0].hifi12.y > 11.5f) && (jfgFrame[0].hifi12.y < 12.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd()) {
+            // JFG_HIFI_WATER_DEBUG=12: the depth mode of the level's blended draws that write no depth: opaque red, interpenetrating
+            // green, see-through blue, decal yellow; darker without a depth test.
+            const uint zm = otherMode.zMode();
+            resultColor.rgb = ((zm == ZMODE_OPA) ? float3(0.3f, 0.0f, 0.0f) : ((zm == ZMODE_INTER) ? float3(0.0f, 0.3f, 0.0f) : ((zm == ZMODE_XLU) ? float3(0.0f, 0.0f, 0.3f) : float3(0.3f, 0.3f, 0.0f)))) *
+                (otherMode.zCmp() ? 1.0f : 0.4f);
             resultAlpha.a = 1.0f;
         }
         else if (jfgHifiWaterHere) {

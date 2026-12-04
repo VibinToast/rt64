@@ -33,6 +33,7 @@ namespace RT64 {
             struct {
                 ShaderDescription shaderDesc;
                 const RenderPipeline *pipeline;
+                const RenderPipeline *jfgDepthPipeline; // JFG PORT: the same, writing depth: a see-through draw under High Fidelity's water
                 interop::float2 screenScale;
                 interop::float2 screenOffset;
                 RenderRect scissor;

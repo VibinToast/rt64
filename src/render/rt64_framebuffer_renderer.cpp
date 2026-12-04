@@ -892,6 +892,13 @@ namespace RT64 {
         uint32_t effectsPosition = UINT32_MAX;
         const uint32_t SsaoMarker = UINT32_MAX;
         const uint32_t EffectsMarker = UINT32_MAX - 1;
+        // JFG PORT: on a draw's place in the order: its turn before High Fidelity's water (all of it, its solid part or its
+        // faint part), or after it (see below).
+        const uint32_t JfgUnderWaterDraw = 0x40000000U;
+        const uint32_t JfgOverWaterDraw = 0x20000000U;
+        const uint32_t JfgSolidPartDraw = 0x10000000U;
+        const uint32_t JfgFaintPartDraw = 0x08000000U;
+        const uint32_t JfgWaterSideMask = JfgUnderWaterDraw | JfgOverWaterDraw | JfgSolidPartDraw | JfgFaintPartDraw;
         thread_local std::vector<uint32_t> drawOrder;
         thread_local std::vector<uint32_t> deferredDraws;
         drawOrder.clear();
@@ -1028,11 +1035,56 @@ namespace RT64 {
             auto markerAt = std::find(drawOrder.begin(), drawOrder.end(), SsaoMarker);
             if (markerAt != drawOrder.end()) {
                 auto rangeEnd = std::find(markerAt, drawOrder.end(), EffectsMarker);
-                std::stable_partition(markerAt + 1, rangeEnd, [&](uint32_t index) {
+                auto waterEnd = std::stable_partition(markerAt + 1, rangeEnd, [&](uint32_t index) {
                     const InstanceDrawCall &drawCall = instanceDrawCallVector[index];
                     return (drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && drawCall.triangles.jfgLevel &&
                         (drawCall.triangles.shaderDesc.otherMode.zMode() == ZMODE_XLU) && !drawCall.triangles.shaderDesc.otherMode.zUpd();
                 });
+
+                // With water in the scene, what lies under it has to be in that copy, or the water covers it, or it is drawn over
+                // the water as if it floated on it:
+                // - Decals lie on something solid (the moss layer on a pool's wall): they go before the copy. They were held back
+                //   with the other draws that write no depth, and went over the water unbent.
+                // - Other see-through draws (a fish's fins, shots) are drawn twice: before the copy only what the water lies over
+                //   (RASTER_JFG_UNDER, a ray tells per pixel), after the water only the rest (RASTER_JFG_OVER). The fins were
+                //   drawn straight over the water while the fish they belong to was seen bent through it, a little off.
+                //   The turn before is two draws: what is at least half there writes depth (RASTER_JFG_SOLID), or the water
+                //   would take from the fin as much as from the bed far behind it; the rest (RASTER_JFG_FAINT) writes none.
+                if (waterEnd != (markerAt + 1)) {
+                    thread_local std::vector<uint32_t> jfgBeforeWater;
+                    thread_local std::vector<uint32_t> jfgUnderWater;
+                    thread_local std::vector<uint32_t> jfgAfterWater;
+                    jfgBeforeWater.clear();
+                    jfgUnderWater.clear();
+                    jfgAfterWater.clear();
+                    for (auto it = waterEnd; it != rangeEnd; it++) {
+                        const InstanceDrawCall &drawCall = instanceDrawCallVector[*it];
+                        const bool isTriangles = (drawCall.type == InstanceDrawCall::Type::IndexedTriangles) ||
+                            (drawCall.type == InstanceDrawCall::Type::RawTriangles) || (drawCall.type == InstanceDrawCall::Type::RegularRect);
+                        const bool seeThrough = isTriangles && drawCall.triangles.shaderDesc.otherMode.zCmp() && !drawCall.triangles.shaderDesc.otherMode.zUpd();
+                        if (seeThrough && (drawCall.triangles.shaderDesc.otherMode.zMode() == ZMODE_DEC)) {
+                            jfgBeforeWater.emplace_back(*it);
+                        }
+                        else if (seeThrough && jfgRayFrame && (drawCall.type == InstanceDrawCall::Type::IndexedTriangles)) {
+                            if (drawCall.triangles.jfgDepthPipeline != nullptr) {
+                                jfgUnderWater.emplace_back(*it | JfgUnderWaterDraw | JfgSolidPartDraw);
+                                jfgUnderWater.emplace_back(*it | JfgUnderWaterDraw | JfgFaintPartDraw);
+                            }
+                            else {
+                                jfgUnderWater.emplace_back(*it | JfgUnderWaterDraw);
+                            }
+
+                            jfgAfterWater.emplace_back(*it | JfgOverWaterDraw);
+                        }
+                        else {
+                            jfgAfterWater.emplace_back(*it);
+                        }
+                    }
+
+                    drawOrder.erase(std::copy(jfgAfterWater.begin(), jfgAfterWater.end(), waterEnd), rangeEnd); // the decals left
+                    jfgBeforeWater.insert(jfgBeforeWater.end(), jfgUnderWater.begin(), jfgUnderWater.end());
+                    drawOrder.insert(markerAt, jfgBeforeWater.begin(), jfgBeforeWater.end());
+                }
             }
         }
 
@@ -1720,7 +1772,10 @@ namespace RT64 {
 
         bool hifiLinear = hifiScene; // JFG PORT: up to the tone map; the HUD after it draws as it always did
         bool hifiAirAfter = false; // JFG PORT: past the air over the solid scene: later draws take their own
-        for (uint32_t i : drawOrder) {
+        for (uint32_t order : drawOrder) {
+            const bool orderMarker = (order == SsaoMarker) || (order == EffectsMarker);
+            const uint32_t jfgWaterSide = orderMarker ? 0U : (order & JfgWaterSideMask);
+            const uint32_t i = order & ~jfgWaterSide;
             if (i == SsaoMarker) {
                 if (ssaoOn) {
                     submitSsao();
@@ -1797,7 +1852,8 @@ namespace RT64 {
                 // A new pass must be started if decals are required and something wrote to the depth buffer before this call.
                 const interop::OtherMode otherMode = triangles.shaderDesc.otherMode;
                 bool depthDecal = (otherMode.zMode() == ZMODE_DEC);
-                bool depthWrite = otherMode.zUpd();
+                const bool jfgSolidPart = ((jfgWaterSide & JfgSolidPartDraw) != 0) && (triangles.jfgDepthPipeline != nullptr); // JFG PORT
+                bool depthWrite = otherMode.zUpd() || jfgSolidPart;
                 if (depthDecal) {
                     switchToDepthRead();
                 }
@@ -1823,9 +1879,10 @@ namespace RT64 {
                     previousScissor = drawScissor;
                 }
 
-                if (previousPipeline != triangles.pipeline) {
-                    worker->commandList->setPipeline(triangles.pipeline);
-                    previousPipeline = triangles.pipeline;
+                const RenderPipeline *drawPipeline = jfgSolidPart ? triangles.jfgDepthPipeline : triangles.pipeline;
+                if (previousPipeline != drawPipeline) {
+                    worker->commandList->setPipeline(drawPipeline);
+                    previousPipeline = drawPipeline;
                 }
                 
                 rasterParams.renderIndex = i;
@@ -1834,7 +1891,9 @@ namespace RT64 {
                 rasterParams.padding.x = ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) ? RASTER_JFG_INDEXED : 0) |
                     (jfgDebugWorld ? RASTER_JFG_DEBUG_WORLD : 0) | (triangles.jfgLevel ? RASTER_JFG_LEVEL : 0) | (triangles.jfgUnlit ? RASTER_JFG_UNLIT : 0) |
                     (jfgDebugNormal ? RASTER_JFG_DEBUG_NORMAL : 0) | (hifiLinear ? RASTER_JFG_LINEAR : 0) | (hifiAirAfter ? RASTER_JFG_AIR : 0) |
-                    (jfgDebugShadow ? RASTER_JFG_DEBUG_SHADOW : 0) | (jfgShadows << 16) | (jfgAmbient << 24); // JFG PORT: see RasterVS, RasterPS
+                    (jfgDebugShadow ? RASTER_JFG_DEBUG_SHADOW : 0) | ((jfgWaterSide & JfgUnderWaterDraw) ? RASTER_JFG_UNDER : 0) |
+                    ((jfgWaterSide & JfgOverWaterDraw) ? RASTER_JFG_OVER : 0) | ((jfgWaterSide & JfgSolidPartDraw) ? RASTER_JFG_SOLID : 0) |
+                    ((jfgWaterSide & JfgFaintPartDraw) ? RASTER_JFG_FAINT : 0) | (jfgShadows << 16) | (jfgAmbient << 24); // JFG PORT: see RasterVS, RasterPS
                 rasterParams.padding.y = jfgPixelLights ? (jfgLightCount | (jfgRemoverCount << 16)) : 0; // JFG PORT: lights, then switched-off ones
                 memcpy(&rasterParams.padding.z, &jfgFacing, sizeof(float));
                 worker->commandList->setGraphicsPushConstants(0, &rasterParams);
@@ -3462,6 +3521,15 @@ namespace RT64 {
                             const bool zUpd = !copyMode && call.shaderDesc.otherMode.zUpd();
                             const bool cvgAdd = (call.shaderDesc.otherMode.cvgDst() == CVG_DST_WRAP) || (call.shaderDesc.otherMode.cvgDst() == CVG_DST_SAVE);
                             triangles.pipeline = jfgRayFrame ? rasterShaderUber->getJfgRayPipeline(zCmp, zUpd, cvgAdd) : rasterShaderUber->getPipeline(zCmp, zUpd, cvgAdd);
+                        }
+
+                        // JFG PORT: for a see-through draw's solid part under High Fidelity's water (see drawOrder).
+                        triangles.jfgDepthPipeline = nullptr;
+                        if (jfgRayFrame && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (call.shaderDesc.otherMode.cycleType() != G_CYC_COPY) &&
+                            call.shaderDesc.otherMode.zCmp() && !call.shaderDesc.otherMode.zUpd() && (call.shaderDesc.otherMode.zMode() != ZMODE_DEC))
+                        {
+                            const bool cvgAdd = (call.shaderDesc.otherMode.cvgDst() == CVG_DST_WRAP) || (call.shaderDesc.otherMode.cvgDst() == CVG_DST_SAVE);
+                            triangles.jfgDepthPipeline = rasterShaderUber->getJfgRayPipeline(true, true, cvgAdd);
                         }
                         
                         triangles.faceCount = call.callDesc.triangleCount;
