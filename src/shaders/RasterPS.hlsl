@@ -1661,8 +1661,10 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 #ifdef JFG_RAY_QUERY
             if ((jfgF.characters.z > 0.5f) && (jfgCameraDistance < 1200.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
                 const float ContactReach = 45.0f;
-                const float3 up = (jfgFlatNormal.y < 0.0f) ? -jfgFlatNormal : jfgFlatNormal;
-                const float hitAt = jfgRayDistance(vertexWorldPos.xyz + up * 1.5f, up, ContactReach);
+                // Off the side the view sees. Not by which side faces up: on an upright wall that turned with each pixel's
+                // rounding, and half the rays started behind the wall and hit it (static-like dark specks).
+                const float3 seen = (dot(jfgFlatNormal, jfgF.viewToWorld[3].xyz - vertexWorldPos.xyz) < 0.0f) ? -jfgFlatNormal : jfgFlatNormal;
+                const float hitAt = jfgRayDistance(vertexWorldPos.xyz + seen * 1.5f, seen, ContactReach);
                 if (hitAt >= 0.0f) {
                     jfgContact = 1.0f - 0.75f * saturate(1.0f - hitAt / ContactReach);
                 }
