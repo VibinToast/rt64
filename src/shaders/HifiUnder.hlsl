@@ -183,28 +183,52 @@ void PSMain(in float4 pos : SV_POSITION
         color = (scene.rgb * (1.0f - mirror) + mirrored * swell * mirror + glitter * (1.0f - mirror)) * through + own * (1.0f - through);
     }
 
-    // Specks in the water, at three distances (25, 60 and 140 units): space is cut into cells about three degrees across
-    // at that distance, some cells hold a speck at a place of their own, and this view shows it where it passes close by.
-    // They stay where they are in the world as the eye moves and turns (drifting slowly), so nearer ones pass faster.
-    // (As a grid over the directions round the eye, shifted by the eye's place, they came out as thin upright dashes: the
-    // shift changed across the picture by thousands of cells.)
+    // Specks in the water: space is cut into cells of 9 units, most of them hold a speck at a place of their own (drifting
+    // slowly), and the view is followed through every cell it crosses for the first 84 units; a speck shows where the view
+    // passes close by it. So each one stays where it is in the world while the eye moves and turns, is seen from afar,
+    // grows a little as it comes near and slips past: a steady stream when swimming, as it is in real water.
+    // (Looked for at three set distances only, each speck showed just while the eye was at one of those distances from it:
+    // they blinked all over the picture as soon as the camera moved. As a grid over directions before that, thin dashes.)
     float specks = 0.0f;
-    const float3 drift = float3(time * 0.4f, -time * 0.25f, time * 0.15f);
-    for (int layer = 0; layer < 3; layer++) {
-        const float far = 25.0f * pow(2.4f, float(layer));
-        if (far > way) {
-            break;
-        }
+    {
+        const float Cell = 9.0f;
+        const float Reach = min(way, 84.0f);
+        const float3 g = (eye + float3(time * 0.4f, -time * 0.25f, time * 0.15f)) / Cell;
+        const float3 d = float3((abs(dir.x) > 1e-5f) ? dir.x : 1e-5f, (abs(dir.y) > 1e-5f) ? dir.y : 1e-5f, (abs(dir.z) > 1e-5f) ? dir.z : 1e-5f);
+        const int3 stride = int3((d.x > 0.0f) ? 1 : -1, (d.y > 0.0f) ? 1 : -1, (d.z > 0.0f) ? 1 : -1);
+        const float3 across = abs(1.0f / d); // how far along the view one cell is, each way
+        int3 c = int3(floor(g));
+        float3 next = (float3(c) + max(float3(stride), 0.0f) - g) / d; // where the view leaves the cell, each way
+        for (int i = 0; i < 22; i++) {
+            const float4 h = underHash(c, 0);
+            if (h.w < 0.6f) {
+                // Well inside its cell, so the view that passes it always crosses the cell.
+                const float3 to = (float3(c) + 0.5f + (h.xyz - 0.5f) * 0.6f - g) * Cell;
+                const float along = dot(to, dir);
+                if ((along > 2.0f) && (along < Reach)) {
+                    const float radius = clamp(0.1f + 0.2f * h.x, along * 0.0011f, along * 0.0042f); // a pixel at least, four at most
+                    specks += (1.0f - smoothstep(radius * 0.35f, radius, length(to - dir * along))) * smoothstep(2.0f, 9.0f, along) *
+                        (1.0f - smoothstep(55.0f, 84.0f, along)) * lerp(0.5f, 1.0f, h.y);
+                }
+            }
 
-        const float cell = far * 0.05f;
-        const float3 from = eye + drift;
-        const float3 c = floor((from + dir * far) / cell);
-        const float4 h = underHash(int3(c), layer);
-        if (h.w < 0.38f) {
-            const float3 to = (c + 0.5f + (h.xyz - 0.5f) * 0.7f) * cell - from;
-            const float beside = length(to - dir * dot(to, dir)) / cell;
-            const float radius = lerp(0.035f, 0.08f, h.w * 2.6f);
-            specks += (1.0f - smoothstep(radius * 0.4f, radius, beside)) * exp(-far / 120.0f) * lerp(0.5f, 1.0f, h.x);
+            const float leave = min(next.x, min(next.y, next.z));
+            if (leave * Cell > Reach) {
+                break;
+            }
+
+            if (next.x <= leave) {
+                c.x += stride.x;
+                next.x += across.x;
+            }
+            else if (next.y <= leave) {
+                c.y += stride.y;
+                next.y += across.y;
+            }
+            else {
+                c.z += stride.z;
+                next.z += across.z;
+            }
         }
     }
 

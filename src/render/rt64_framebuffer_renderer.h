@@ -119,7 +119,7 @@ namespace RT64 {
         RenderPipeline *hifiSprayPipeline = nullptr; // JFG PORT: drops and mist over disturbed water (HifiSpray.hlsl)
         RenderPipeline *hifiUnderPipeline = nullptr; // JFG PORT: the view from under water (HifiUnder.hlsl)
         bool hifiUnderWater = false; // ... this frame's eye is under the water the port found over it
-        static const uint32_t HifiSprayQuadsPerRing = 97; // 96 drops, 1 puff of mist (as in HifiSpray.hlsl)
+        static const uint32_t HifiSprayQuadsPerRing = 161; // 160 drops (the last 12 are mist round a hard hit), 1 puff of mist over it (as in HifiSpray.hlsl)
         uint32_t hifiSprayRings = 0; // how many disturbances this frame carries (JfgFrame's ripples)
         RenderPipeline *hifiAirPipeline = nullptr; // JFG PORT: the air over the picture (HifiAir.hlsl)
         RenderPipeline *hifiRainPipeline = nullptr; // JFG PORT: rain and splashes (HifiRain.hlsl)

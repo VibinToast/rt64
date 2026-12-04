@@ -21,7 +21,8 @@ StructuredBuffer<float4> jfgRipples : register(t85, space0); // what disturbed t
 
 #include "JfgAir.hlsli"
 
-#define DROPS 96
+#define DROPS 160
+#define PUFFS 12 // the last of the drops' quads: mist round a hard hit
 #define QUADS (DROPS + 1)
 
 float sprayHash(float n) {
@@ -68,11 +69,30 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
         const float sunPeak = max(f.sunColor.r, max(f.sunColor.g, f.sunColor.b));
         const float3 sun = (f.sunDir.w > 0.5f) ? pow(f.sunColor.rgb / max(sunPeak, 1e-3f), 2.2f) * f.hifi.x * saturate(f.sunDir.y * 3.0f) : float3(0.0f, 0.0f, 0.0f);
         const float3 light = pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y + sun * 0.3f;
-        if (k < DROPS) {
-            // How many: none for a body only standing there, a few from each piece of a runner's wake, more the harder the water
-            // was hit, all of them for the hardest landing.
+        // A hard hit (a landing, a jump out, a shot): a splash, not a sprinkle. As first built a jump's landing threw fifteen
+        // beads to the knee, which nobody saw. How hard, from a hop (0) to the hardest landing (1):
+        const bool hard = !wake && (strength >= 1.2f);
+        const float force = saturate((strength - 1.2f) / 2.3f);
+        if (hard && (k >= DROPS - PUFFS) && (k < DROPS)) {
+            // Mist thrown up with the crown: a ring of puffs that rise, spread and thin out.
+            const float Life = 0.75f + 0.35f * force;
+            if (age < Life) {
+                const float hp = sprayHash(seed * 2.3f + 3.0f);
+                const float angle = (float(k - (DROPS - PUFFS)) + hp) * (6.2831853f / float(PUFFS));
+                const float radius = 3.0f + 6.0f * force + age * (14.0f + 16.0f * force);
+                const float size = (4.0f + 15.0f * age) * (0.8f + 0.8f * force);
+                centre = ring.xyz + float3(cos(angle) * radius, 2.5f + age * (11.0f + 16.0f * force) - 9.0f * age * age, sin(angle) * radius);
+                halfSize = float2(size, size * 0.7f);
+                color = float4(light * 0.9f, 0.4f * saturate(strength - 0.9f) * saturate(age * 18.0f) * (1.0f - age / Life));
+                kind = 1.0f + hp;
+            }
+        }
+        else if (k < DROPS) {
+            // How many: none for a body only standing there, a few from each piece of a runner's wake, a few for a step into the
+            // water, and from two fifths to all of them for a hard hit.
             const float share = saturate((strength - 0.3f) / 3.7f);
-            const float count = wake ? clamp(heading.z / 60.0f - 0.5f, 0.0f, 5.0f) : (share * share * float(DROPS));
+            const float count = wake ? clamp(heading.z / 60.0f - 0.5f, 0.0f, 5.0f) :
+                (hard ? (float(DROPS - PUFFS) * lerp(0.4f, 1.0f, force)) : (share * share * 96.0f));
             if (float(k) < count) {
                 const float h1 = sprayHash(seed * 1.7f);
                 const float h2 = sprayHash(seed * 3.1f + 5.0f);
@@ -80,17 +100,21 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
                 const float h4 = sprayHash(seed * 7.9f + 17.0f);
                 const float Gravity = 170.0f; // world units a second squared: slower than real, as the game's own jumps are
                 // How hard: spurts to the ankle from legs pushing through, up to the chest from the hardest landing.
-                const float thrown = wake ? (24.0f + heading.z * 0.06f) : lerp(34.0f, 100.0f, saturate((strength - 0.8f) / 3.2f));
-                // Most of a landing's drops leave together as a crown, a ring of them rising and falling as one; the rest, and all
-                // of a step's, fly every which way.
-                const bool crown = (strength > 1.4f) && (float(k) < count * 0.6f);
-                const float up0 = thrown * (crown ? (0.85f + 0.2f * h3) : (0.45f + 0.7f * h3));
-                const float out0 = thrown * (crown ? (0.3f + 0.1f * h2) : (0.15f + 0.6f * h2));
-                const float a = age - h4 * 0.08f; // not all in the same instant
+                // (To the thigh from a jump's landing, over the head from the hardest.)
+                const float thrown = wake ? (24.0f + heading.z * 0.06f) : (hard ? lerp(62.0f, 150.0f, force) : lerp(34.0f, 60.0f, saturate((strength - 0.8f) / 0.4f)));
+                // Over half of a hard hit's drops leave together as a crown, a ring of them rising and falling as one; some
+                // follow a moment later as a jet from the middle, where the water closes again and shoots up; the rest, and
+                // all of a step's, fly every which way.
+                const float part = float(k) / max(count, 1.0f);
+                const bool crown = hard && (part < 0.55f);
+                const bool jet = hard && !crown && (part < 0.7f);
+                const float up0 = thrown * (crown ? (0.8f + 0.25f * h3) : (jet ? (1.05f + 0.45f * h3) : (0.4f + 0.75f * h3)));
+                const float out0 = thrown * (crown ? (0.28f + 0.14f * h2) : (jet ? (0.02f + 0.08f * h2) : (0.15f + 0.6f * h2)));
+                const float a = age - h4 * 0.08f - (jet ? 0.14f : 0.0f); // not all in the same instant
                 const float flight = 2.0f * up0 / Gravity;
                 if ((a > 0.0f) && (a < flight)) {
                     const float2 dir = float2(cos(h1 * 6.2831853f), sin(h1 * 6.2831853f));
-                    const float reach = 1.5f + 2.5f * h4 + out0 * a; // from the middle of the disturbance
+                    const float reach = (jet ? (0.3f + h4) : (1.5f + (2.5f + 3.0f * force) * h4)) + out0 * a; // from the middle of the disturbance
                     // What a runner's legs throw up goes on with them a way.
                     const float2 carried = wake ? (heading.xy * heading.z * 0.3f) : float2(0.0f, 0.0f);
                     centre = float3(ring.x + dir.x * reach + carried.x * a, ring.y + up0 * a - 0.5f * Gravity * a * a, ring.z + dir.y * reach + carried.y * a);
@@ -100,21 +124,22 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
                     axisY = velocity / max(speed, 0.01f);
                     const float3 side = cross(axisY, normalize(eye - centre));
                     axisX = (dot(side, side) > 1e-6f) ? normalize(side) : right;
-                    // Small, and drawn out along its flight as the eye sees a fast drop.
-                    const float size = 0.17f + 0.23f * sprayHash(seed * 11.3f + 23.0f);
+                    // Small, and drawn out along its flight as the eye sees a fast drop; a hard hit throws some big ones too.
+                    const float hs = sprayHash(seed * 11.3f + 23.0f);
+                    const float size = hard ? ((0.22f + 0.6f * hs * hs * hs) * (1.0f + 0.5f * force)) : (0.17f + 0.23f * hs);
                     halfSize = float2(size, size * (1.0f + speed * 0.045f));
-                    color = float4(light, 0.7f * saturate(a * 30.0f) * saturate((flight - a) * 12.0f));
+                    color = float4(light * (hard ? 1.25f : 1.0f), (hard ? 0.8f : 0.7f) * saturate(a * 30.0f) * saturate((flight - a) * 12.0f));
                 }
             }
         }
         else if (!wake && (strength > 1.4f)) {
             // Mist from a hard landing: one soft puff over the spot, spreading and thinning out.
-            const float Life = 0.6f;
+            const float Life = 0.7f + 0.3f * force;
             if (age < Life) {
-                const float size = (6.0f + 24.0f * age) * min(strength / 2.2f, 1.6f);
-                centre = ring.xyz + float3(0.0f, 2.0f + age * 8.0f, 0.0f);
-                halfSize = float2(size, size * 0.5f);
-                color = float4(light * 0.9f, 0.55f * saturate(strength - 1.2f) * saturate(age * 20.0f) * (1.0f - age / Life));
+                const float size = (7.0f + 28.0f * age) * min(strength / 2.0f, 1.8f);
+                centre = ring.xyz + float3(0.0f, 2.5f + age * (9.0f + 8.0f * force), 0.0f);
+                halfSize = float2(size, size * 0.55f);
+                color = float4(light * 0.9f, 0.6f * saturate(strength - 1.1f) * saturate(age * 20.0f) * (1.0f - age / Life));
                 kind = 1.0f + sprayHash(seed);
             }
         }
