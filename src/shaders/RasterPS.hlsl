@@ -989,6 +989,18 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         const JfgHit bed = jfgTraceSolidOf(p, into, MaxAlong, true, f);
         along = (bed.t >= 0.0f) ? bed.t : MaxAlong;
         noBed = bed.t < 0.0f;
+        // At the water's edge a pixel is shared by the water and the bank it laps against, and the water's point at the
+        // pixel's middle can lie inside the bank: banks are hollow, so the bent ray runs through to whatever is far behind,
+        // the bend that follows from that depth reads the picture somewhere else altogether, and the pixel came out the
+        // deep colour: a blue line along the water's edge. Told by the picture having something nearer than the water at
+        // this very pixel and the level lying right at or over the water's point (from a unit under it: the ray skips
+        // what is within a quarter unit of its start). A film of water there, as on the pixels beside it. Something that
+        // only stands in front of the water (a post, a character) has nothing over the water's point.
+        if ((jfgWaterPicture.Load(int3(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), 0)).a < zWater) &&
+            (jfgTraceSolidOf(p - up, up, 13.0f, true, f).t >= 0.0f)) {
+            along = 0.0f;
+            noBed = false;
+        }
     }
     else
 #endif

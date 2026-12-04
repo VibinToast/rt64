@@ -1325,7 +1325,7 @@ namespace RT64 {
         };
         // JFG PORT: High Fidelity's water sees the scene as it is here, every solid thing drawn and nothing see-through yet:
         // copied (resolved when multisampled) into a texture of its own, with each pixel's distance in its alpha.
-        auto submitHifiWaterPicture = [&]() {
+        auto submitHifiWaterPicture = [&](bool farthest = false) {
             RenderTarget *colorTarget = fbStorage->colorTarget;
             const uint32_t width = colorTarget->width;
             const uint32_t height = colorTarget->height;
@@ -1377,6 +1377,7 @@ namespace RT64 {
             interop::RasterParams waterParams = {};
             waterParams.screenScale.x = ssaoNear;
             waterParams.screenScale.y = ssaoFar;
+            waterParams.padding.x = farthest ? 1U : 0U; // each pixel's farthest sample (HifiWaterDepthPS)
             worker->commandList->setGraphicsPushConstants(0, &waterParams);
             worker->commandList->drawInstanced(3, 1, 0, 0);
             worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
@@ -1637,8 +1638,9 @@ namespace RT64 {
                 return;
             }
 
-            // It writes the picture anew from the scene as it stands now, see-through draws and effects included: copied again.
-            submitHifiWaterPicture();
+            // It writes the picture anew from the scene as it stands now, see-through draws and effects included: copied again,
+            // with each pixel's farthest distance.
+            submitHifiWaterPicture(true);
             interop::RasterParams underParams = {};
             worker->commandList->setPipeline(hifiUnderPipeline);
             worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));

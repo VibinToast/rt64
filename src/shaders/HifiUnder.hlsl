@@ -38,9 +38,10 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION) {
     oPosition = float4(corner * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
 }
 #else
-// Three numbers (0-1) for a cell of a grid.
-float3 underHash(int2 c, int layer) {
-    return float3(jfgWaterHash(c + int2(layer * 131, layer * 57)), jfgWaterHash(c + int2(977 + layer * 31, 313)), jfgWaterHash(c + int2(5519, 1777 + layer * 11)));
+// Four numbers (0-1) for a cell of a grid in space.
+float4 underHash(int3 c, int layer) {
+    const int2 a = int2(c.x + c.z * 57 + layer * 131, c.y + c.z * 113);
+    return float4(jfgWaterHash(a), jfgWaterHash(a + int2(977, 313)), jfgWaterHash(a + int2(5519, 1777)), jfgWaterHash(a + int2(2203, 4421)));
 }
 
 void PSMain(in float4 pos : SV_POSITION
@@ -70,8 +71,12 @@ void PSMain(in float4 pos : SV_POSITION
     const float3 worldRay = f.viewToWorld[0].xyz * viewRay.x + f.viewToWorld[1].xyz * viewRay.y + f.viewToWorld[2].xyz * viewRay.z;
     const float rayLength = length(worldRay);
     const float3 dir = worldRay / rayLength;
-    // That one pixel's own distance: a blend with a neighbour at a silhouette is a distance nothing lies at.
-    const float dist = jfgWaterPicture.Load(int3(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), 0)).a * rayLength;
+    // The farthest of the four pixels the colour was blended from (each of them its own farthest sample). At a silhouette
+    // the colour is part near thing, part what is far behind it, drawn without any fog: by the near distance the far part
+    // stayed as it was, a bright outline round everything under water; by the far distance the near thing's rim goes the
+    // water's colour, which nobody sees.
+    const float4 four = jfgWaterPicture.GatherAlpha(gLinearClampClampSampler, uv);
+    const float dist = max(max(four.x, four.y), max(four.z, four.w)) * rayLength;
     const float leaves = (dir.y > 1e-4f) ? (under / dir.y) : 1e9f; // where this view meets the surface
     const bool out_ = leaves < dist;
     const float way = min(dist, leaves);
@@ -178,25 +183,28 @@ void PSMain(in float4 pos : SV_POSITION
         color = (scene.rgb * (1.0f - mirror) + mirrored * swell * mirror + glitter * (1.0f - mirror)) * through + own * (1.0f - through);
     }
 
-    // Specks in the water, in three layers at 25, 60 and 140 units: each layer is a grid over the directions round the eye,
-    // shifted by the eye's own movement as things that far off would shift, and sinking slowly. Lit like the water.
+    // Specks in the water, at three distances (25, 60 and 140 units): space is cut into cells about three degrees across
+    // at that distance, some cells hold a speck at a place of their own, and this view shows it where it passes close by.
+    // They stay where they are in the world as the eye moves and turns (drifting slowly), so nearer ones pass faster.
+    // (As a grid over the directions round the eye, shifted by the eye's place, they came out as thin upright dashes: the
+    // shift changed across the picture by thousands of cells.)
     float specks = 0.0f;
-    const float around = atan2(dir.x, dir.z);
-    const float up = asin(clamp(dir.y, -1.0f, 1.0f));
+    const float3 drift = float3(time * 0.4f, -time * 0.25f, time * 0.15f);
     for (int layer = 0; layer < 3; layer++) {
         const float far = 25.0f * pow(2.4f, float(layer));
         if (far > way) {
             break;
         }
 
-        const float cell = far * 0.05f; // world units: about three degrees
-        const float2 at = float2(around * far + eye.x * cos(around) - eye.z * sin(around) + time * 0.5f, up * far + eye.y + time * 0.35f) / cell;
-        const int2 c = int2(floor(at));
-        const float3 h = underHash(c, layer);
-        if (h.z < 0.38f) {
-            const float2 off = frac(at) - 0.5f - (h.xy - 0.5f) * 0.7f;
-            const float radius = lerp(0.035f, 0.08f, h.z * 2.6f);
-            specks += (1.0f - smoothstep(radius * 0.4f, radius, length(off))) * exp(-far / 120.0f) * lerp(0.5f, 1.0f, h.x);
+        const float cell = far * 0.05f;
+        const float3 from = eye + drift;
+        const float3 c = floor((from + dir * far) / cell);
+        const float4 h = underHash(int3(c), layer);
+        if (h.w < 0.38f) {
+            const float3 to = (c + 0.5f + (h.xyz - 0.5f) * 0.7f) * cell - from;
+            const float beside = length(to - dir * dot(to, dir)) / cell;
+            const float radius = lerp(0.035f, 0.08f, h.w * 2.6f);
+            specks += (1.0f - smoothstep(radius * 0.4f, radius, beside)) * exp(-far / 120.0f) * lerp(0.5f, 1.0f, h.x);
         }
     }
 
