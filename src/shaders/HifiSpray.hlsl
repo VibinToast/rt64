@@ -185,15 +185,20 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
         const float2 g = uv - towards * 0.45f;
         const float glint = exp(-dot(g, g) * 30.0f) * (0.25f + 1.5f * pow(saturate(-sunView.z), 6.0f));
         const float rim = r2 * r2;
-        const float alpha = color.a * (1.0f - smoothstep(0.55f, 1.0f, r2));
-        const float3 rgb = behind * (1.3f + 0.6f * rim) + sun * glint * 0.08f * air.a + color.rgb * 0.1f;
+        // Most of a drop's light is what's behind it; it shows by being lighter and whiter than that (the sky it reflects all
+        // round), and mostly opaque but at its rim.
+        const float alpha = saturate(color.a * 1.25f) * (1.0f - smoothstep(0.7f, 1.0f, r2));
+        const float behindLuma = dot(behind, float3(0.2126f, 0.7152f, 0.0722f));
+        const float3 whiter = (behindLuma * 1.9f).xxx + color.rgb * 0.3f;
+        const float3 rgb = lerp(behind * (1.35f + 0.6f * rim), whiter, 0.45f) + sun * glint * 0.1f * air.a;
         return float4(rgb * alpha, alpha);
     }
 
     // Mist: a lumpy puff, a lighter veil over what's behind it.
     const float lumps = sprayNoise(uv * 2.4f + kind * 37.0f) * 0.6f + sprayNoise(uv * 5.5f + kind * 13.0f) * 0.4f;
-    const float alpha = saturate(color.a * saturate((1.0f - r2) * 1.3f) * saturate(lumps * 1.6f - 0.2f));
+    const float alpha = saturate(color.a * 1.5f * saturate((1.0f - r2) * 1.3f) * saturate(lumps * 1.6f - 0.2f));
     const float3 behind = jfgWaterPicture.Load(int3(clamp(int2(pos.xy), int2(0, 0), last), 0)).rgb;
-    return float4((behind * 1.12f + (color.rgb * air.a + air.rgb) * 0.15f) * alpha, alpha);
+    const float behindLuma = dot(behind, float3(0.2126f, 0.7152f, 0.0722f));
+    return float4((lerp(behind * 1.25f, (behindLuma * 1.6f).xxx, 0.4f) + (color.rgb * air.a + air.rgb) * 0.15f) * alpha, alpha);
 }
 #endif

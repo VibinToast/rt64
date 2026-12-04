@@ -1251,7 +1251,11 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 through = exp(-absorb * along);
     // Darker where the swell's troughs are, so the ripples show even over deep water where there's nothing to bend.
     const float swell = lerp(0.7f, 1.3f, saturate(waves.x / 3.4f));
-    const float3 deep = lerp(f.hifi10.rgb * (skyLight + sunLight * saturate(f.sunDir.y) * 0.35f) * 0.8f * swell, tint * 0.35f, f.hifi10.w);
+    // The deep colour is the light the water scatters: the sky's and the sun's, and at least as bright as the bed the level
+    // lights itself (the picture under it). By the sky alone, at a low sun (level 229's sunset) it went nearly black, and every
+    // drop-off beside a walkway read as a hole cut in the water with hard straight edges.
+    const float3 deepLight = max(skyLight + sunLight * saturate(f.sunDir.y) * 0.35f, (dot(below, float3(0.2126f, 0.7152f, 0.0722f)) * 0.9f).xxx);
+    const float3 deep = lerp(f.hifi10.rgb * deepLight * 0.8f * swell, tint * 0.35f, f.hifi10.w);
     float3 body = below * through + deep * (1.0f - through);
     // The ripples' own light and shade, faintly: their sides towards the sun let more of it in. Without it a calm surface over
     // a plain bed, mirroring nothing, doesn't show at all.

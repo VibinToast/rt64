@@ -232,7 +232,10 @@ void PSMain(in float4 pos : SV_POSITION
         }
     }
 
-    color += specks * (hue * 0.6f + 0.4f) * (skyLight * 0.5f + sunLight * 0.25f) * atEye * 0.7f;
+    // Lit by the light that gets down this far, and at least a good deal brighter than the water round them: by that light
+    // alone they were gone at a low sun and deep down.
+    const float3 speckLight = max((skyLight * 0.5f + sunLight * 0.25f) * atEye, (dot(color, float3(0.2126f, 0.7152f, 0.0722f)) * 3.0f + 0.03f).xxx);
+    color += specks * (hue * 0.6f + 0.4f) * speckLight * 0.7f;
     added.rgb = max(color, 0.0f);
     kept = float4(0.0f, 0.0f, 0.0f, 1.0f);
 }
