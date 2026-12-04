@@ -4974,14 +4974,24 @@ namespace RT64 {
         // Not without the camera: the grid would move to the world's origin, and what the probes had learnt would be lost.
         const bool giOn = jfgFrameHasCamera && jfgRayFrame && (jfgTopAS != nullptr) && (shaderLibrary->jfgProbe.pipeline != nullptr) && !jfgFrameData.empty() &&
             (float(jfgFrameData[0].gi.w) > 0.5f);
+        // Made the first time there's a ray-traced frame, whether or not the indirect light is on, and filled with zeros. Made
+        // later, when the indirect light was turned on while playing (High Fidelity Quality from Low or Medium to High), it
+        // came up on memory other things had used, and the probes it held lit whole cells of the level white.
         if (jfgProbeBuffer == nullptr) {
-            if (!giOn) {
+            if (!jfgRayFrame || (jfgTopAS == nullptr) || (shaderLibrary->jfgProbe.pipeline == nullptr)) {
                 return;
             }
 
             const uint64_t size = uint64_t(sizeof(interop::JfgProbe)) * JFG_PROBES_X * JFG_PROBES_Y * JFG_PROBES_Z;
             jfgProbeBuffer = device->createBuffer(RenderBufferDesc::DefaultBuffer(size, RenderBufferFlag::STORAGE | RenderBufferFlag::UNORDERED_ACCESS));
             jfgProbeSet = std::make_unique<JfgProbeDescriptorSet>(device);
+            jfgProbeZeros = device->createBuffer(RenderBufferDesc::UploadBuffer(size));
+            void *zeros = jfgProbeZeros->map();
+            memset(zeros, 0, size_t(size));
+            jfgProbeZeros->unmap();
+            worker->commandList->barriers(RenderBarrierStage::COPY, RenderBufferBarrier(jfgProbeBuffer.get(), RenderBufferAccess::WRITE));
+            worker->commandList->copyBufferRegion(jfgProbeBuffer.get(), jfgProbeZeros.get(), size);
+            worker->commandList->barriers(RenderBarrierStage::COMPUTE | RenderBarrierStage::GRAPHICS, RenderBufferBarrier(jfgProbeBuffer.get(), RenderBufferAccess::READ));
         }
 
         descCommonSet->setBuffer(descCommonSet->jfgProbes, jfgProbeBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgProbe)));

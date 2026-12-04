@@ -179,6 +179,7 @@ namespace RT64 {
         uint32_t jfgViewTransforms = UINT32_MAX;
         float jfgFrameWeight = 1.0f;
         std::unique_ptr<RenderBuffer> jfgProbeBuffer; // the indirect light's probes (recordJfgProbes)
+        std::unique_ptr<RenderBuffer> jfgProbeZeros;  // ... zeros it's filled with when made (kept for the copy)
         void recordJfgFog(RenderWorker *worker); // JFG PORT: High Fidelity's air (JfgFogCS.hlsl)
         bool hifiAirReady() const; // ... when it can be made this frame
         std::unique_ptr<JfgProbeDescriptorSet> jfgProbeSet;
