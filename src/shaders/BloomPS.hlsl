@@ -6,7 +6,9 @@
 //   BLOOM_EXTRACT    scene colour -> small bloom buffer: box-averaged down to about 270 lines, keeping only what is
 //                    brighter than the threshold (soft knee).
 //   BLOOM_BLUR       bloom buffer -> bloom buffer: one direction of a separable gaussian.
-//   BLOOM_COMPOSITE  bloom buffer -> scene colour: bilinear upscale, added with an additive blend.
+//   BLOOM_COMPOSITE  bloom buffer -> scene colour: bilinear upscale, added with an additive blend. Under High Fidelity also
+//                    the sun's shafts and lens flare (sunFade > 0), from the same buffer: the bright sky round the sun,
+//                    with whatever stands in front of it cut out.
 // SSAO_BLUR is the second pass of the ambient occlusion (see SsaoPS.hlsl), here for the bloom passes' layout.
 //
 
@@ -43,6 +45,93 @@ float3 hifiAces(float3 c) {
     c = (c * (c + 0.0245786f) - 0.000090537f) / (c * (0.983729f * c + 0.4329510f) + 0.238081f);
     return saturate(mul(fromAces, c));
 }
+
+#if defined(BLOOM_COMPOSITE)
+// The bloom buffer at a place on the screen (0-1), bilinear.
+float3 bloomAt(float2 at, int2 maxP) {
+    const float2 src = at * float2(maxP + 1) - 0.5f;
+    const int2 i0 = int2(floor(src));
+    const float2 f = src - float2(i0);
+    return lerp(lerp(loadInput(clamp(i0, int2(0, 0), maxP)), loadInput(clamp(i0 + int2(1, 0), int2(0, 0), maxP)), f.x),
+        lerp(loadInput(clamp(i0 + int2(0, 1), int2(0, 0), maxP)), loadInput(clamp(i0 + int2(1, 1), int2(0, 0), maxP)), f.x), f.y);
+}
+
+// JFG PORT: High Fidelity's sun shafts and lens flare, added over the picture (exposed light, 1 = paper white).
+// Shafts: each pixel gathers the bright buffer along the way towards the sun, nearer samples counting more and only the sky
+// round the sun giving light, so what stands in front of it (an island, a pillar, a character) leaves dark gaps in the light
+// streaming past (screen-space light shafts, after Mitchell's in GPU Gems 3). Flare: what a camera's lenses do with a bright
+// light, as much as the sun shows (the bright buffer at the sun itself): a streak across it, a faint star, ghosts in the
+// lenses' colours along the line from the sun through the middle of the picture, and a halo.
+float3 sunRays(float2 uv, int2 maxP) {
+    const float aspect = gConstants.aspect;
+    const float2 sun = float2(gConstants.sunU, gConstants.sunV);
+    const float3 hue = float3(gConstants.sunR, gConstants.sunG, gConstants.sunB);
+    float3 added = float3(0.0f, 0.0f, 0.0f);
+    if (gConstants.shafts > 0.0f) {
+        const int Steps = 40;
+        const float2 step = (sun - uv) * (gConstants.shaftLength / float(Steps));
+        // Each pixel's samples start a little further on than its neighbours', so the steps don't show as bands.
+        const float dither = frac(52.9829189f * frac(dot(uv * float2(maxP + 1) * 4.0f, float2(0.06711056f, 0.00583715f))));
+        float2 at = uv + step * dither;
+        float weight = 1.0f;
+        float3 sum = float3(0.0f, 0.0f, 0.0f);
+        float weights = 0.0f;
+        for (int i = 0; i < Steps; i++) {
+            const float2 d = (at - sun) * float2(aspect, 1.0f);
+            sum += bloomAt(at, maxP) * exp(-dot(d, d) * 9.0f) * weight;
+            weights += weight;
+            weight *= 0.96f;
+            at += step;
+        }
+
+        added += sum / max(weights, 1e-4f) * gConstants.shafts * 1.5f;
+    }
+
+    if (gConstants.flare > 0.0f) {
+        // How much of the sun shows: the bright buffer at its disc, against what an unblocked sun leaves there.
+        float3 at = float3(0.0f, 0.0f, 0.0f);
+        const float2 r = float2(0.006f / aspect, 0.006f);
+        at += bloomAt(sun, maxP) * 2.0f;
+        at += bloomAt(sun + float2(r.x, 0.0f), maxP) + bloomAt(sun - float2(r.x, 0.0f), maxP);
+        at += bloomAt(sun + float2(0.0f, r.y), maxP) + bloomAt(sun - float2(0.0f, r.y), maxP);
+        const float seen = smoothstep(0.3f, 3.0f, dot(at / 6.0f, float3(0.2126f, 0.7152f, 0.0722f)));
+        if (seen > 0.0f) {
+            const float strength = gConstants.flare * seen;
+            const float2 d = (uv - sun) * float2(aspect, 1.0f);
+            const float away = length(d);
+            // The streak across the sun and a faint six-pointed star.
+            const float streak = exp(-abs(d.y) * 260.0f) * exp(-abs(d.x) * 2.8f);
+            const float angle = atan2(d.y, d.x);
+            const float star = pow(abs(cos(angle * 3.0f)), 60.0f) * exp(-away * 9.0f) + exp(-away * 40.0f) * 0.6f;
+            added += hue * strength * (streak * gConstants.flareStreak * 1.2f + star * 0.5f);
+            // Ghosts: soft discs, rimmed, tinted as coated lenses tint them, along the line from the sun through the middle.
+            const float2 through = float2(0.5f, 0.5f) - sun;
+            const float Place[6] = { 0.45f, 0.75f, 1.2f, 1.45f, 1.75f, 2.2f };
+            const float Size[6] = { 0.035f, 0.02f, 0.07f, 0.03f, 0.11f, 0.17f };
+            const float Share[6] = { 0.45f, 0.7f, 0.3f, 0.55f, 0.22f, 0.12f };
+            const float3 Tint[6] = { float3(1.0f, 0.75f, 0.35f), float3(0.45f, 1.0f, 0.55f), float3(0.55f, 0.55f, 1.0f),
+                float3(1.0f, 0.5f, 0.55f), float3(0.5f, 0.85f, 1.0f), float3(0.85f, 0.6f, 1.0f) };
+            float3 ghosts = float3(0.0f, 0.0f, 0.0f);
+            for (int g = 0; g < 6; g++) {
+                const float2 at2 = (uv - (sun + through * Place[g])) * float2(aspect, 1.0f);
+                const float r2 = length(at2) / Size[g];
+                const float disc = (1.0f - smoothstep(0.75f, 1.0f, r2)) * (0.35f + 0.65f * smoothstep(0.4f, 0.95f, r2));
+                ghosts += Tint[g] * Share[g] * disc;
+            }
+
+            // The halo: a faint ring round the middle, on the side away from the sun.
+            const float2 c = (uv - 0.5f) * float2(aspect, 1.0f);
+            const float ring = exp(-pow((length(c) - 0.42f) / 0.025f, 2.0f)) * saturate(dot(normalize(c + 1e-5f), normalize(-through * float2(aspect, 1.0f) + 1e-5f)));
+            ghosts += float3(0.7f, 0.8f, 1.0f) * ring * 0.15f;
+            // Fewer, fainter ghosts as the sun nears the middle: the line through it gets short and they pile up there.
+            const float spread = saturate(length(through * float2(aspect, 1.0f)) * 4.0f);
+            added += hue * ghosts * strength * gConstants.flareGhosts * 0.35f * spread;
+        }
+    }
+
+    return added * gConstants.sunFade;
+}
+#endif
 
 float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
     uint width, height;
@@ -175,7 +264,12 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float3 c01 = loadInput(clamp(i0 + int2(0, 1), int2(0, 0), maxP));
     const float3 c11 = loadInput(clamp(i0 + int2(1, 1), int2(0, 0), maxP));
     const float3 bloom = lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
-    return float4(bloom * gConstants.intensity, 0.0f);
+    float3 added = bloom * gConstants.intensity;
+    if (gConstants.sunFade > 0.0f) {
+        added += sunRays(uv, maxP);
+    }
+
+    return float4(added, 0.0f);
 #else
     return float4(0.0f, 0.0f, 0.0f, 0.0f);
 #endif

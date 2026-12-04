@@ -581,6 +581,7 @@ build_compute_shader(rt64 "src/shaders/RSPModifyCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPProcessCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPWorldCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPSmoothNormalCS.hlsl")
+build_compute_shader(rt64 "src/shaders/JfgFogCS.hlsl" "src/shaders/JfgFogPlainCS.hlsl" "-D JFG_FOG_NO_RAYS") # JFG PORT: the air without ray tracing
 build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl" "src/shaders/RSPVertexTestZCSMS.hlsl" "-D MULTISAMPLING")
 build_pixel_shader(  rt64 "src/shaders/RtCopyColorToDepthPS.hlsl")

@@ -128,9 +128,9 @@ namespace RT64 {
         static const uint32_t HifiRainQuads = 8000 + 1200; // drops and splashes (as in HifiRain.hlsl)
         static const uint32_t HifiAirWidth = 160, HifiAirHeight = 90, HifiAirDepth = 64; // the fog grid (JfgFogCS.hlsl)
         std::unique_ptr<RenderBuffer> hifiAirBuffer; // its cells: light the air adds on the way (rgb), what's left of the view (a)
-        std::unique_ptr<JfgFogDescriptorSet> hifiAirSet;
+        std::unique_ptr<JfgFogDescriptorSet> hifiAirSet; // with ray tracing
+        std::unique_ptr<JfgFogPlainDescriptorSet> hifiAirPlainSet; // ... and without
         uint32_t hifiAirFrame = 0;
-        bool hifiAirRaysSeen = false;
         float hifiAirAspect = 16.0f / 9.0f;
         static const uint32_t HifiFireQuadsPerFire = 97; // 64 embers, 32 smoke puffs, 1 haze (as in HifiFire.hlsl)
         RenderPipeline *hifiMeasurePipeline = nullptr; // JFG PORT: High Fidelity, bloom layout

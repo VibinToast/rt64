@@ -574,6 +574,25 @@ namespace RT64 {
         }
     };
 
+    // JFG PORT: ... the same without the scene (JfgFogPlainCS: no ray tracing).
+    struct JfgFogPlainDescriptorSet : RenderDescriptorSetBase {
+        uint32_t frame;
+        uint32_t fog;
+        uint32_t lights;
+
+        JfgFogPlainDescriptorSet(RenderDevice *device = nullptr) {
+            builder.begin();
+            frame = builder.addStructuredBuffer(2);
+            fog = builder.addReadWriteStructuredBuffer(3);
+            lights = builder.addStructuredBuffer(4);
+            builder.end();
+
+            if (device != nullptr) {
+                create(device);
+            }
+        }
+    };
+
     struct JfgProbeDescriptorSet : RenderDescriptorSetBase {
         uint32_t scene;
         uint32_t lights;

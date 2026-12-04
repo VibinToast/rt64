@@ -10,6 +10,8 @@
 //   The sun: through a ray towards it from each cell (when ray tracing is on) and the clouds' shadow, leaning forwards
 //   (Henyey-Greenstein, hifi17.x), so shafts show through the canopy, windows and gaps in the clouds.
 //   The level's lights: a soft glow around each in the air, no shadows.
+// Built twice: with ray queries, and without (JFG_FOG_NO_RAYS: JfgFogPlainCS, for High Fidelity on Low and cards without ray
+// tracing), where the sun lights all the air the clouds let it.
 //
 
 #include "shared/rt64_jfg_light.h"
@@ -26,7 +28,9 @@ struct JfgFogCB {
 };
 
 [[vk::push_constant]] ConstantBuffer<JfgFogCB> gConstants : register(b0, space0);
+#ifndef JFG_FOG_NO_RAYS
 RaytracingAccelerationStructure jfgScene : register(t1, space0);
+#endif
 StructuredBuffer<JfgFrame> jfgFrame : register(t2, space0);
 RWStructuredBuffer<float4> jfgFog : register(u3, space0);
 StructuredBuffer<JfgLight> jfgLights : register(t4, space0);
@@ -41,6 +45,9 @@ float airSliceDistance(float slice, float farDistance) {
 }
 
 bool airSunOpen(float3 origin, float3 direction) {
+#ifdef JFG_FOG_NO_RAYS
+    return true;
+#else
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -50,6 +57,7 @@ bool airSunOpen(float3 origin, float3 direction) {
     query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
     query.Proceed();
     return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+#endif
 }
 
 [numthreads(64, 1, 1)]

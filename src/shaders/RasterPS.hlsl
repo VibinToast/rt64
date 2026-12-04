@@ -931,6 +931,30 @@ float jfgWaterOver(float3 p, float3 eye, JfgFrame f) {
 }
 #endif
 
+// Where a pixel of the scene's picture is, in view space (the camera at 0, looking down -z), from its distance in alpha.
+float3 jfgPictureViewPos(int2 px, float2 size, float aspect, JfgFrame f) {
+    const float z = jfgWaterPicture.Load(int3(px, 0)).a;
+    const float2 ndc = float2((float(px.x) + 0.5f) / size.x * 2.0f - 1.0f, 1.0f - (float(px.y) + 0.5f) / size.y * 2.0f);
+    return float3(ndc.x * z * aspect * f.reflect.z, ndc.y * z * f.reflect.z, -z);
+}
+
+// The way the surface at a pixel of the picture faces, in view space, towards the camera: from its neighbours, on each axis the
+// one nearer in distance, so an edge doesn't take in what's behind it.
+float3 jfgPictureNormal(int2 px, float2 size, float aspect, JfgFrame f) {
+    const int2 last = int2(size) - 1;
+    const float3 c = jfgPictureViewPos(px, size, aspect, f);
+    const float3 l = jfgPictureViewPos(clamp(px - int2(1, 0), int2(0, 0), last), size, aspect, f);
+    const float3 r = jfgPictureViewPos(clamp(px + int2(1, 0), int2(0, 0), last), size, aspect, f);
+    const float3 u = jfgPictureViewPos(clamp(px - int2(0, 1), int2(0, 0), last), size, aspect, f);
+    const float3 d = jfgPictureViewPos(clamp(px + int2(0, 1), int2(0, 0), last), size, aspect, f);
+    const float3 dx = (abs(r.z - c.z) < abs(c.z - l.z)) ? (r - c) : (c - l);
+    const float3 dy = (abs(d.z - c.z) < abs(c.z - u.z)) ? (d - c) : (c - u);
+    float3 n = cross(dx, dy);
+    const float nLength = length(n);
+    n = (nLength > 1e-6f) ? (n / nLength) : float3(0.0f, 0.0f, 1.0f);
+    return (dot(n, -c) < 0.0f) ? -n : n;
+}
+
 // Without ray tracing (High Fidelity on Low, or a card without it): what the water's mirror image meets in the scene's
 // picture under the water (jfgWaterPicture: the scene before the water, its distance along the view in alpha). The mirrored
 // ray goes out in steps, longer as it goes, until a step lands behind what the picture shows there; the last stretch is
@@ -941,7 +965,11 @@ float jfgWaterOver(float3 p, float3 eye, JfgFrame f) {
 // sides or meets nothing, so the sky's colour shows there. A ray that leaves by the top (what the near water mirrors is
 // mostly over the picture's top) takes the top rows' colour around where it left, blurred wide (one row's colour drew
 // straight streaks down the water): more of the same trees or walls, or the sky where that's what the top shows, rather
-// than the sky's colour under a forest. kind: 1 met something, 2 left by the top, 0 neither (view 44).
+// than the sky's colour under a forest. A spot the ray could only reach from behind (an island's top, which the camera sees from
+// above, met by a ray going up from the water before it) is the underside the picture doesn't have: dark, as ray tracing shows it
+// (it mirrored the sunlit top, a pale copy of each island hanging under it). And the picture is from before the water: where it
+// shows something under the water, seen through it (an island's foot, the bed), the ray goes on past it (that came up in the
+// mirror as a band of the bed's green under each island). kind: 1 met something, 2 left by the top, 0 neither (view 44).
 float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspect, float2 pixel, JfgFrame f, out int kind) {
     kind = 0;
     const int Steps = 28;
@@ -994,12 +1022,24 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
             }
 
             const float3 hit = jfgWaterProject(origin + R * hi, aspect, f);
-            const float sceneHit = jfgWaterPicture.Load(int3(clamp(int2(hit.xy * size), int2(0, 0), last), 0)).a;
+            const int2 hitPx = clamp(int2(hit.xy * size), int2(0, 0), last);
+            const float sceneHit = jfgWaterPicture.Load(int3(hitPx, 0)).a;
+            const float3 seenView = jfgPictureViewPos(hitPx, size, aspect, f);
+            const float seenY = f.viewToWorld[0].y * seenView.x + f.viewToWorld[1].y * seenView.y + f.viewToWorld[2].y * seenView.z + f.viewToWorld[3].y;
+            if (seenY < origin.y - 4.5f) {
+                before = t; // under the water: on, as if still in front
+                continue;
+            }
+
             if (abs(hit.z - sceneHit) < max(20.0f, hit.z * 0.05f)) {
                 const float2 edge = saturate(min(hit.xy, 1.0f - hit.xy) * float2(12.0f, 8.0f));
                 const float sure = edge.x * edge.y * (1.0f - smoothstep(Reach * 0.6f, Reach, hi));
+                const float3 facing = jfgPictureNormal(hitPx, size, aspect, f);
+                const float3 viewR = f.worldToView[0].xyz * R.x + f.worldToView[1].xyz * R.y + f.worldToView[2].xyz * R.z;
+                // Nearly a sign test: far off, the mirrored ray climbs only a little, so it meets an island's top at a slant.
+                const float behindIt = smoothstep(0.002f, 0.015f, dot(facing, viewR));
                 kind = 1;
-                return float4(jfgWaterPicture.SampleLevel(gLinearClampClampSampler, saturate(hit.xy), 0).rgb, sure);
+                return float4(jfgWaterPicture.SampleLevel(gLinearClampClampSampler, saturate(hit.xy), 0).rgb * lerp(1.0f, 0.18f, behindIt), sure);
             }
         }
 
@@ -1090,9 +1130,53 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     else
 #endif
     {
+        // Without ray tracing the bent ray goes on through the picture's distances, in steps, until it passes behind what the
+        // picture shows there close enough to count (a step far behind only passed under something standing in the water, a
+        // character or a post: on). The straight view's distance alone ended at what the straight view meets: under an
+        // island's edge, seen at a slant, that is the island's own foot just under the surface, and the water came out clear
+        // there, a band of lit rock under each island that the ray-traced presets don't have. Where the bent ray leaves the
+        // picture first, the straight view's distance as before.
         const float behind = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).a;
         if (behind < zWater + 1500.0f) {
             along = max(behind - zWater, 0.0f) * dist / zWater;
+        }
+
+        float stepBefore = 0.0f;
+        for (int i = 1; i <= 12; i++) {
+            const float s = float(i) / 12.0f;
+            const float t = MaxAlong * s * s;
+            const float3 q = jfgWaterProject(p + into * t, aspect, f);
+            if ((q.z <= 1.0f) || any(q.xy < 0.0f) || any(q.xy > 1.0f)) {
+                break;
+            }
+
+            const float sceneQ = jfgWaterPicture.Load(int3(clamp(int2(q.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
+            if (q.z >= sceneQ) {
+                if ((q.z - sceneQ) < max(40.0f, q.z * 0.1f)) {
+                    // The last stretch halved down to the spot (the steps alone gave a few depths with hard edges between).
+                    float lo = stepBefore;
+                    float hi = t;
+                    for (int j = 0; j < 5; j++) {
+                        const float mid = (lo + hi) * 0.5f;
+                        const float3 m = jfgWaterProject(p + into * mid, aspect, f);
+                        const float sceneMid = jfgWaterPicture.Load(int3(clamp(int2(m.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
+                        if (m.z >= sceneMid) {
+                            hi = mid;
+                        }
+                        else {
+                            lo = mid;
+                        }
+                    }
+
+                    along = (lo + hi) * 0.5f;
+                    break;
+                }
+            }
+
+            stepBefore = t;
+            if (i == 12) {
+                along = MaxAlong; // nothing all the way: deep
+            }
         }
     }
 

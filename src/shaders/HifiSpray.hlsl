@@ -5,6 +5,9 @@
 // number says which disturbance, which quad and which corner. A drop's whole flight follows from its number and the
 // disturbance's age: thrown up and outwards, falling back under gravity, gone when it meets the water again.
 // Output is premultiplied (ONE, INV_SRC_ALPHA), tested against the depth buffer, not writing it.
+// A drop is a little lens: what's behind it (the scene's copy, taken again just before, so the water and the air are in it),
+// upside down, a little brighter at its rim, with a glint of the sun; mist is a lighter veil over what's behind. Coloured
+// with the sky's light instead they were dark red beads over a sunset: that light dims as the sun sets, the sky behind doesn't.
 //
 // Parameters (RasterParams): padding.x = aspect, padding.z = tan(half the vertical field of view) as floats,
 // screenScale.xy = near, far.
@@ -168,17 +171,29 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
     const JfgFrame f = jfgFrame[0];
     uint width = 1, height = 1;
     jfgWaterPicture.GetDimensions(width, height);
+    const int2 last = int2(width, height) - 1;
     const float4 air = jfgAirAt(pos.xy, float2(width, height), pos.w, f);
+    const float sunPeak = max(f.sunColor.r, max(f.sunColor.g, f.sunColor.b));
+    const float3 sun = (f.sunDir.w > 0.5f) ? pow(f.sunColor.rgb / max(sunPeak, 1e-3f), 2.2f) * f.hifi.x : float3(0.0f, 0.0f, 0.0f);
     if (kind < 0.5f) {
-        // A drop: soft at its edge, brighter in its middle.
-        const float alpha = color.a * (1.0f - smoothstep(0.15f, 1.0f, r2));
-        const float3 rgb = color.rgb * (0.9f + 1.2f * exp(-r2 * 8.0f));
-        return float4((rgb * air.a + air.rgb) * alpha, alpha);
+        // A drop: what's behind it seen through it, upside down (its radius in pixels from how fast uv runs across the screen).
+        const float radius = min(1.0f / max(fwidth(uv.x), 1e-3f), 48.0f);
+        const float3 behind = jfgWaterPicture.Load(int3(clamp(int2(pos.xy + float2(-uv.x, uv.y) * radius * 0.7f), int2(0, 0), last), 0)).rgb;
+        // The sun's glint, on the side of the bead towards it (its way across the screen), brighter with the sun behind the drop.
+        const float3 sunView = f.worldToView[0].xyz * f.sunDir.x + f.worldToView[1].xyz * f.sunDir.y + f.worldToView[2].xyz * f.sunDir.z;
+        const float2 towards = (dot(sunView.xy, sunView.xy) > 1e-6f) ? normalize(sunView.xy) : float2(0.0f, 1.0f);
+        const float2 g = uv - towards * 0.45f;
+        const float glint = exp(-dot(g, g) * 30.0f) * (0.25f + 1.5f * pow(saturate(-sunView.z), 6.0f));
+        const float rim = r2 * r2;
+        const float alpha = color.a * (1.0f - smoothstep(0.55f, 1.0f, r2));
+        const float3 rgb = behind * (1.3f + 0.6f * rim) + sun * glint * 0.08f * air.a + color.rgb * 0.1f;
+        return float4(rgb * alpha, alpha);
     }
 
-    // Mist: a lumpy puff.
+    // Mist: a lumpy puff, a lighter veil over what's behind it.
     const float lumps = sprayNoise(uv * 2.4f + kind * 37.0f) * 0.6f + sprayNoise(uv * 5.5f + kind * 13.0f) * 0.4f;
     const float alpha = saturate(color.a * saturate((1.0f - r2) * 1.3f) * saturate(lumps * 1.6f - 0.2f));
-    return float4((color.rgb * air.a + air.rgb) * alpha, alpha);
+    const float3 behind = jfgWaterPicture.Load(int3(clamp(int2(pos.xy), int2(0, 0), last), 0)).rgb;
+    return float4((behind * 1.12f + (color.rgb * air.a + air.rgb) * 0.15f) * alpha, alpha);
 }
 #endif

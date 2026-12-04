@@ -30,6 +30,7 @@
 #include "shaders/RSPModifyCS.hlsl.spirv.h"
 #include "shaders/RSPProcessCS.hlsl.spirv.h"
 #include "shaders/RSPSmoothNormalCS.hlsl.spirv.h"
+#include "shaders/JfgFogPlainCS.hlsl.spirv.h"
 #include "shaders/RSPVertexTestZCS.hlsl.spirv.h"
 #include "shaders/RSPVertexTestZCSMS.hlsl.spirv.h"
 #include "shaders/RSPWorldCS.hlsl.spirv.h"
@@ -79,6 +80,7 @@
 #   include "shaders/RSPModifyCS.hlsl.dxil.h"
 #   include "shaders/RSPProcessCS.hlsl.dxil.h"
 #   include "shaders/RSPSmoothNormalCS.hlsl.dxil.h"
+#   include "shaders/JfgFogPlainCS.hlsl.dxil.h"
 #   include "shaders/RSPVertexTestZCS.hlsl.dxil.h"
 #   include "shaders/RSPVertexTestZCSMS.hlsl.dxil.h"
 #   include "shaders/RSPWorldCS.hlsl.dxil.h"
@@ -125,6 +127,7 @@
 #   include "shaders/RSPModifyCS.hlsl.metal.h"
 #   include "shaders/RSPProcessCS.hlsl.metal.h"
 #   include "shaders/RSPSmoothNormalCS.hlsl.metal.h"
+#   include "shaders/JfgFogPlainCS.hlsl.metal.h"
 #   include "shaders/RSPVertexTestZCS.hlsl.metal.h"
 #   include "shaders/RSPVertexTestZCSMS.hlsl.metal.h"
 #   include "shaders/RSPWorldCS.hlsl.metal.h"
@@ -574,6 +577,20 @@ namespace RT64 {
                 RenderComputePipelineDesc pipelineDesc(jfgFog.pipelineLayout.get(), computeShader.get(), 64, 1, 1);
                 jfgFog.pipeline = device->createComputePipeline(pipelineDesc);
             }
+        }
+
+        // JFG PORT: ... and without ray tracing (High Fidelity on Low, cards without it): the same grid, the sun everywhere the
+        // clouds let it.
+        {
+            JfgFogPlainDescriptorSet descriptorSet;
+            layoutBuilder.begin();
+            layoutBuilder.addPushConstant(0, 0, sizeof(uint32_t) * 8, RenderShaderStageFlag::COMPUTE);
+            layoutBuilder.addDescriptorSet(descriptorSet);
+            layoutBuilder.end();
+            jfgFogPlain.pipelineLayout = layoutBuilder.create(device);
+            std::unique_ptr<RenderShader> computeShader = device->createShader(CREATE_SHADER_INPUTS(JfgFogPlainCSBlobDXIL, JfgFogPlainCSBlobSPIRV, JfgFogPlainCSBlobMSL, "CSMain", shaderFormat));
+            RenderComputePipelineDesc pipelineDesc(jfgFogPlain.pipelineLayout.get(), computeShader.get(), 64, 1, 1);
+            jfgFogPlain.pipeline = device->createComputePipeline(pipelineDesc);
         }
 
         // RSP Smooth Normal.

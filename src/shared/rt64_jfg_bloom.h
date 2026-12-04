@@ -25,6 +25,12 @@ namespace interop {
         float padding2;     // tone map: sharpening after the temporal anti-aliasing (0-1, 0 = none)
         float liftR, liftG, liftB, padding3; // tone map: added to the shadows; padding3: HDR output, peak over paper white (0: SDR)
         float gainR, gainG, gainB, padding4; // tone map: multiplied
+        // High Fidelity's sun shafts and lens flare (composite). 128 bytes in all: the most push constants Vulkan promises.
+        float sunU, sunV, sunFade, aspect;   // the sun on the screen (0-1 across and down), how much it counts (0: off the
+                                             // screen, behind the camera, or not High Fidelity), the picture's width over height
+        float shafts, shaftLength, flare, flareGhosts; // shafts' strength, how far towards the sun each pixel gathers (0-1 of
+                                             // the way); the lens flare's strength and its ghosts' share
+        float sunR, sunG, sunB, flareStreak; // the sun's hue (linear light), the flare's streak's share
     };
 #ifdef HLSL_CPU
 };

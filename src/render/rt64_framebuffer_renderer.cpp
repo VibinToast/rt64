@@ -143,6 +143,7 @@ void rt64_jfg_hifi_ripple(float x, float y, float z, float strength, float dirX,
 // (units), dust. And the level's own fog, read from its draws: start, end (world units), colour (0-1), found (1).
 // High Fidelity's weather (the port's jfg_frame_lights): on, rain (0-1), drift x and z (units a second), wetness (0-1), lightning
 // flash (0-1), storm (0-1), and the Rain, Wetness and Puddles settings.
+std::atomic<float> rt64_jfg_hifi_lens[5] = { 0.4f, 0.7f, 0.4f, 1.0f, 0.6f }; // JFG PORT: High Fidelity's sun shafts (strength, reach) and lens flare (strength, ghosts, streak)
 std::atomic<float> rt64_jfg_hifi_taa[3] = { 1.0f, 0.1f, 0.3f }; // JFG PORT: High Fidelity's temporal anti-aliasing: on, how much of each new frame goes in, sharpening
 std::atomic<float> rt64_jfg_hifi_rain[10] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_air[7] = { 1.0f, 1.0f, 350.0f, 1.0f, 0.55f, 4000.0f, 0.3f };
@@ -637,10 +638,14 @@ namespace RT64 {
         descCommonSet->setBuffer(descCommonSet->jfgObjects, jfgObjectsBuffer.get(), sizeof(interop::JfgObjectLight) * jfgObjects.size(), RenderBufferStructuredView(sizeof(interop::JfgObjectLight)));
         descCommonSet->setBuffer(descCommonSet->jfgGrass, hifiGrassBuffer.get(), sizeof(hlslpp::float4) * hifiGrassData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
         descCommonSet->setBuffer(descCommonSet->jfgRipples, jfgRippleBuffer.get(), sizeof(hlslpp::float4) * jfgRippleData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
-        if ((hifiAirBuffer == nullptr) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (shaderLibrary->jfgFog.pipeline != nullptr)) {
+        if ((hifiAirBuffer == nullptr) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (shaderLibrary->jfgFogPlain.pipeline != nullptr)) {
             hifiAirBuffer = worker->device->createBuffer(RenderBufferDesc::DefaultBuffer(uint64_t(sizeof(hlslpp::float4)) * HifiAirWidth * HifiAirHeight * HifiAirDepth,
                 RenderBufferFlag::STORAGE | RenderBufferFlag::UNORDERED_ACCESS));
-            hifiAirSet = std::make_unique<JfgFogDescriptorSet>(worker->device);
+            if (shaderLibrary->jfgFog.pipeline != nullptr) {
+                hifiAirSet = std::make_unique<JfgFogDescriptorSet>(worker->device);
+            }
+
+            hifiAirPlainSet = std::make_unique<JfgFogPlainDescriptorSet>(worker->device);
         }
 
         if (hifiAirBuffer != nullptr) {
@@ -1244,6 +1249,47 @@ namespace RT64 {
             cb.intensity = hifiScene ? rt64_jfg_hifi_bloom.load(std::memory_order_relaxed) : rt64_jfg_bloom_intensity.load(std::memory_order_relaxed);
             cb.sigma = rt64_jfg_bloom_radius.load(std::memory_order_relaxed);
             cb.scale = scale;
+            // High Fidelity's sun shafts and lens flare: where the sun is on the screen (through the view the water uses), fading
+            // out as it goes off the screen's edge or round to the side.
+            if (hifiScene && !jfgFrameData.empty()) {
+                const interop::JfgFrame &fr = jfgFrameData[0];
+                const float sx = float(fr.sunDir.x), sy = float(fr.sunDir.y), sz = float(fr.sunDir.z);
+                const float vx = float(fr.worldToView[0].x) * sx + float(fr.worldToView[1].x) * sy + float(fr.worldToView[2].x) * sz;
+                const float vy = float(fr.worldToView[0].y) * sx + float(fr.worldToView[1].y) * sy + float(fr.worldToView[2].y) * sz;
+                const float vz = float(fr.worldToView[0].z) * sx + float(fr.worldToView[1].z) * sy + float(fr.worldToView[2].z) * sz;
+                const float ahead = -vz;
+                const float tanHalf = float(fr.reflect.z);
+                const float aspect = float(width) / float(std::max(height, 1U));
+                const float lens[5] = { rt64_jfg_hifi_lens[0].load(std::memory_order_relaxed), rt64_jfg_hifi_lens[1].load(std::memory_order_relaxed),
+                    rt64_jfg_hifi_lens[2].load(std::memory_order_relaxed), rt64_jfg_hifi_lens[3].load(std::memory_order_relaxed), rt64_jfg_hifi_lens[4].load(std::memory_order_relaxed) };
+                static const bool lensLog = std::getenv("JFG_HIFI_LENS_LOG") != nullptr;
+                static uint32_t lensLogTick = 0;
+                if (lensLog && ((++lensLogTick % 120) == 1)) {
+                    fprintf(stderr, "[lens] sun %.2f %.2f %.2f on %.0f ahead %.3f tan %.3f view %.2f %.2f lens %.2f %.2f %.2f\n", sx, sy, sz, float(fr.sunDir.w), ahead, tanHalf, vx, vy, lens[0], lens[1], lens[2]);
+                }
+
+                // The sun High Fidelity's sky draws (hifi5.z), there even with the level's directional light off.
+                const bool sunShows = (float(fr.sunDir.w) > 0.5f) || (float(fr.hifi5.z) > 0.5f);
+                if (sunShows && (ahead > 0.05f) && (tanHalf > 0.0f) && ((lens[0] > 0.0f) || (lens[2] > 0.0f))) {
+                    cb.sunU = vx / (ahead * aspect * tanHalf) * 0.5f + 0.5f;
+                    cb.sunV = 0.5f - vy / (ahead * tanHalf) * 0.5f;
+                    const float outside = std::max(std::max(-cb.sunU, cb.sunU - 1.0f), std::max(-cb.sunV, cb.sunV - 1.0f));
+                    cb.sunFade = std::clamp(1.0f - outside / 0.35f, 0.0f, 1.0f) * std::clamp((ahead - 0.05f) / 0.25f, 0.0f, 1.0f);
+                    cb.aspect = aspect;
+                    cb.shafts = lens[0];
+                    cb.shaftLength = std::clamp(lens[1], 0.05f, 1.0f);
+                    cb.flare = lens[2];
+                    cb.flareGhosts = lens[3];
+                    cb.flareStreak = lens[4];
+                    const float peak = std::max(float(fr.sunColor.x), std::max(float(fr.sunColor.y), float(fr.sunColor.z)));
+                    cb.sunR = powf(std::max(float(fr.sunColor.x), 0.0f) / std::max(peak, 1e-3f), 2.2f);
+                    cb.sunG = powf(std::max(float(fr.sunColor.y), 0.0f) / std::max(peak, 1e-3f), 2.2f);
+                    cb.sunB = powf(std::max(float(fr.sunColor.z), 0.0f) / std::max(peak, 1e-3f), 2.2f);
+                    if (peak < 1e-3f) {
+                        cb.sunR = cb.sunG = cb.sunB = 1.0f; // no colour set: white
+                    }
+                }
+            }
             RenderDescriptorSet *sceneSet = makeBloomDescriptorSet(worker, colorTarget->texture.get(), colorTarget->textureView.get());
             RenderDescriptorSet *bufferSet[2] = {
                 makeBloomDescriptorSet(worker, buffers->texture[0].get(), buffers->textureView[0].get()),
@@ -1650,6 +1696,8 @@ namespace RT64 {
                 return;
             }
 
+            // A drop shows what's behind it, the water included: the scene's copy is taken again, as it stands.
+            submitHifiWaterPicture();
             interop::RasterParams sprayParams = {};
             const float aspect = float(fbStorage->colorTarget->width) / float(std::max(fbStorage->colorTarget->height, 1U));
             memcpy(&sprayParams.padding.x, &aspect, sizeof(float));
@@ -5025,10 +5073,12 @@ namespace RT64 {
     // JFG PORT: High Fidelity's air: every column of the fog grid in front of the camera gathers the light the air scatters
     // towards the camera, cell by cell from near to far, with a ray towards the sun in each (JfgFogCS.hlsl). The picture then
     // reads it at each pixel's distance (HifiAir.hlsl).
+    // Without ray tracing (High Fidelity on Low, a card without it) the same grid comes from JfgFogPlainCS, with the sun on all
+    // the air the clouds let it reach. (It once waited for a ray-traced frame, as its bindings needed a scene: started on Low,
+    // a level had no air at all, its far islands pale, until the preset had been higher once.)
     bool FramebufferRenderer::hifiAirReady() const {
-        return (hifiAirBuffer != nullptr) && (hifiAirSet != nullptr) && (shaderLibrary->jfgFog.pipeline != nullptr) && jfgFrameHasCamera &&
-            !jfgFrameData.empty() && (float(jfgFrameData[0].hifi15.x) > 0.5f) && (float(jfgFrameData[0].reflect.z) > 0.0f) &&
-            ((jfgRayFrame && (jfgTopAS != nullptr)) || hifiAirRaysSeen);
+        return (hifiAirBuffer != nullptr) && (hifiAirPlainSet != nullptr) && (shaderLibrary->jfgFogPlain.pipeline != nullptr) && jfgFrameHasCamera &&
+            !jfgFrameData.empty() && (float(jfgFrameData[0].hifi15.x) > 0.5f) && (float(jfgFrameData[0].reflect.z) > 0.0f);
     }
 
     void FramebufferRenderer::recordJfgFog(RenderWorker *worker) {
@@ -5037,25 +5087,26 @@ namespace RT64 {
         if (airLog && ((++airLogTick % 300) == 1)) {
             fprintf(stderr, "[air] grid %d set %d pipeline %d apply %d camera %d frame %d on %.0f tan %.3f rays %d scene %d seen %d\n", int(hifiAirBuffer != nullptr), int(hifiAirSet != nullptr),
                 int(shaderLibrary->jfgFog.pipeline != nullptr), int(hifiAirPipeline != nullptr), int(jfgFrameHasCamera), int(!jfgFrameData.empty()), jfgFrameData.empty() ? -1.0f : float(jfgFrameData[0].hifi15.x),
-                jfgFrameData.empty() ? -1.0f : float(jfgFrameData[0].reflect.z), int(jfgRayFrame), int(jfgTopAS != nullptr), int(hifiAirRaysSeen));
+                jfgFrameData.empty() ? -1.0f : float(jfgFrameData[0].reflect.z), int(jfgRayFrame), int(jfgTopAS != nullptr), int(hifiAirPlainSet != nullptr));
         }
 
         if (!hifiAirReady()) {
             return;
         }
 
-        const bool rays = jfgRayFrame && (jfgTopAS != nullptr);
+        const bool rays = jfgRayFrame && (jfgTopAS != nullptr) && (hifiAirSet != nullptr) && (shaderLibrary->jfgFog.pipeline != nullptr);
         if (rays) {
             hifiAirSet->setAccelerationStructure(hifiAirSet->scene, jfgTopAS.get());
+            hifiAirSet->setBuffer(hifiAirSet->frame, jfgFrameBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgFrame)));
+            hifiAirSet->setBuffer(hifiAirSet->fog, hifiAirBuffer.get(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
+            hifiAirSet->setBuffer(hifiAirSet->lights, jfgLightsBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgLight)));
         }
-        else if (!hifiAirRaysSeen) {
-            return; // the layout needs a scene: without ray tracing, never set one yet, the air waits
+        else {
+            hifiAirPlainSet->setBuffer(hifiAirPlainSet->frame, jfgFrameBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgFrame)));
+            hifiAirPlainSet->setBuffer(hifiAirPlainSet->fog, hifiAirBuffer.get(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
+            hifiAirPlainSet->setBuffer(hifiAirPlainSet->lights, jfgLightsBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgLight)));
         }
 
-        hifiAirRaysSeen = true;
-        hifiAirSet->setBuffer(hifiAirSet->frame, jfgFrameBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgFrame)));
-        hifiAirSet->setBuffer(hifiAirSet->fog, hifiAirBuffer.get(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
-        hifiAirSet->setBuffer(hifiAirSet->lights, jfgLightsBuffer.get(), RenderBufferStructuredView(sizeof(interop::JfgLight)));
         struct {
             uint32_t width, height, depth, flags;
             float aspect;
@@ -5065,10 +5116,11 @@ namespace RT64 {
         } cb = { HifiAirWidth, HifiAirHeight, HifiAirDepth, rays ? 1U : 0U, hifiAirAspect, jfgLightCount, 0, hifiAirFrame++ };
 
         worker->commandList->barriers(RenderBarrierStage::COMPUTE, RenderBufferBarrier(hifiAirBuffer.get(), RenderBufferAccess::WRITE));
-        worker->commandList->setPipeline(shaderLibrary->jfgFog.pipeline.get());
-        worker->commandList->setComputePipelineLayout(shaderLibrary->jfgFog.pipelineLayout.get());
+        const ShaderRecord &fogShader = rays ? shaderLibrary->jfgFog : shaderLibrary->jfgFogPlain;
+        worker->commandList->setPipeline(fogShader.pipeline.get());
+        worker->commandList->setComputePipelineLayout(fogShader.pipelineLayout.get());
         worker->commandList->setComputePushConstants(0, &cb);
-        worker->commandList->setComputeDescriptorSet(hifiAirSet->get(), 0);
+        worker->commandList->setComputeDescriptorSet(rays ? hifiAirSet->get() : hifiAirPlainSet->get(), 0);
         worker->commandList->dispatch((HifiAirWidth * HifiAirHeight + 63) / 64, 1, 1);
         worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderBufferBarrier(hifiAirBuffer.get(), RenderBufferAccess::READ));
     }
