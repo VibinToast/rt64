@@ -93,6 +93,7 @@ namespace RT64 {
         std::unique_ptr<RenderPipeline> hifiWaterDepthPipeline; // the renderer's layout
         std::unique_ptr<RenderPipeline> hifiFirePipeline; // JFG PORT: embers, smoke and heat haze over the fires (HifiFire.hlsl)
         std::unique_ptr<RenderPipeline> hifiSprayPipeline; // JFG PORT: drops and mist over disturbed water (HifiSpray.hlsl)
+        std::unique_ptr<RenderPipeline> hifiUnderPipeline; // JFG PORT: the view from under water (HifiUnder.hlsl)
         std::unique_ptr<RenderPipeline> hifiAirPipeline; // JFG PORT: the air over the picture (HifiAir.hlsl)
         std::unique_ptr<RenderPipeline> hifiRainPipeline; // JFG PORT: rain and splashes (HifiRain.hlsl)
         std::unique_ptr<RenderPipeline> hifiRainRayPipeline; // ... none under cover (ray queries)

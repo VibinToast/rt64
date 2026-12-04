@@ -34,6 +34,8 @@
 #include "shaders/HifiFirePS.hlsl.spirv.h"
 #include "shaders/HifiSprayVS.hlsl.spirv.h"
 #include "shaders/HifiSprayPS.hlsl.spirv.h"
+#include "shaders/HifiUnderVS.hlsl.spirv.h"
+#include "shaders/HifiUnderPS.hlsl.spirv.h"
 #include "shaders/HifiAirVS.hlsl.spirv.h"
 #include "shaders/HifiAirPS.hlsl.spirv.h"
 #include "shaders/HifiRainVS.hlsl.spirv.h"
@@ -79,6 +81,8 @@
 #   include "shaders/HifiFirePS.hlsl.dxil.h"
 #   include "shaders/HifiSprayVS.hlsl.dxil.h"
 #   include "shaders/HifiSprayPS.hlsl.dxil.h"
+#   include "shaders/HifiUnderVS.hlsl.dxil.h"
+#   include "shaders/HifiUnderPS.hlsl.dxil.h"
 #   include "shaders/HifiAirVS.hlsl.dxil.h"
 #   include "shaders/HifiAirPS.hlsl.dxil.h"
 #   include "shaders/HifiRainVS.hlsl.dxil.h"
@@ -123,6 +127,8 @@
 #   include "shaders/HifiFirePS.hlsl.metal.h"
 #   include "shaders/HifiSprayVS.hlsl.metal.h"
 #   include "shaders/HifiSprayPS.hlsl.metal.h"
+#   include "shaders/HifiUnderVS.hlsl.metal.h"
+#   include "shaders/HifiUnderPS.hlsl.metal.h"
 #   include "shaders/HifiAirVS.hlsl.metal.h"
 #   include "shaders/HifiAirPS.hlsl.metal.h"
 #   include "shaders/HifiRainVS.hlsl.metal.h"
@@ -941,6 +947,56 @@ namespace RT64 {
                 sprayDesc.vertexShader = sprayVS.get();
                 sprayDesc.pixelShader = sprayPS.get();
                 hifiSprayPipeline = device->createGraphicsPipeline(sprayDesc);
+            }
+        }
+
+        // JFG PORT: High Fidelity's view from under water (HifiUnder.hlsl): a full-screen triangle whose second output says how
+        // much of each colour of the picture gets through (ONE, SRC1_COLOR), no depth.
+        {
+            std::unique_ptr<RenderShader> underVS, underPS;
+            switch (shaderFormat) {
+#   ifdef _WIN32
+            case RenderShaderFormat::DXIL:
+                underVS = device->createShader(HifiUnderVSBlobDXIL, std::size(HifiUnderVSBlobDXIL), "VSMain", shaderFormat);
+                underPS = device->createShader(HifiUnderPSBlobDXIL, std::size(HifiUnderPSBlobDXIL), "PSMain", shaderFormat);
+                break;
+#   endif
+            case RenderShaderFormat::SPIRV:
+                underVS = device->createShader(HifiUnderVSBlobSPIRV, std::size(HifiUnderVSBlobSPIRV), "VSMain", shaderFormat);
+                underPS = device->createShader(HifiUnderPSBlobSPIRV, std::size(HifiUnderPSBlobSPIRV), "PSMain", shaderFormat);
+                break;
+#   ifdef __APPLE__
+            case RenderShaderFormat::METAL:
+                underVS = device->createShader(HifiUnderVSBlobMSL, std::size(HifiUnderVSBlobMSL), "VSMain", shaderFormat);
+                underPS = device->createShader(HifiUnderPSBlobMSL, std::size(HifiUnderPSBlobMSL), "PSMain", shaderFormat);
+                break;
+#   endif
+            default:
+                break;
+            }
+
+            if ((underVS != nullptr) && (underPS != nullptr)) {
+                RenderGraphicsPipelineDesc underDesc;
+                RenderBlendDesc &underBlend = underDesc.renderTargetBlend[0];
+                underBlend.blendEnabled = true;
+                underBlend.srcBlend = RenderBlend::ONE;
+                underBlend.dstBlend = RenderBlend::SRC1_COLOR;
+                underBlend.blendOp = RenderBlendOperation::ADD;
+                underBlend.srcBlendAlpha = RenderBlend::ZERO;
+                underBlend.dstBlendAlpha = RenderBlend::ONE;
+                underBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                underDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                underDesc.renderTargetCount = 1;
+                underDesc.cullMode = RenderCullMode::NONE;
+                underDesc.depthEnabled = false;
+                underDesc.depthWriteEnabled = false;
+                underDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+                underDesc.multisampling = multisampling;
+                underDesc.pipelineLayout = pipelineLayout.get();
+                underDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+                underDesc.vertexShader = underVS.get();
+                underDesc.pixelShader = underPS.get();
+                hifiUnderPipeline = device->createGraphicsPipeline(underDesc);
             }
         }
 

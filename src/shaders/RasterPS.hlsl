@@ -700,60 +700,7 @@ float sampleBackgroundDepth(int2 pixelPos, uint sampleCount) {
 // see-through draw, with each pixel's distance from the camera along the view direction in alpha; what it mirrors and how
 // deep it is come from rays (jfgTraceSolid).
 //
-// A lattice point's random number (0-1), in whole-number arithmetic. The sine hash this replaced gave one corner a
-// different number from each of the cells around it wherever their sums were rounded differently, so the height jumped
-// along the cells' straight edges and the slope across each jump drew a one-pixel line over the water.
-float jfgWaterHash(int2 c) {
-    uint h = uint(c.x) * 0x27D4EB2DU + uint(c.y) * 0x165667B1U;
-    h ^= h >> 15;
-    h *= 0x2C1B3C6DU;
-    h ^= h >> 12;
-    h *= 0x297A2D39U;
-    h ^= h >> 15;
-    return float(h & 0xFFFFFFU) / 16777216.0f;
-}
-
-// Smooth noise (x, 0-1) and its slope (yz): lattice values blended by a curve whose slope and curvature both run on
-// smoothly over the cells' edges, so a surface built from it has no creases either.
-float3 jfgWaterNoiseD(float2 p) {
-    const float2 cell = floor(p);
-    const int2 i = int2(cell);
-    const float2 t = p - cell;
-    const float2 u = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
-    const float2 du = 30.0f * t * t * (t * (t - 2.0f) + 1.0f);
-    const float a = jfgWaterHash(i);
-    const float b = jfgWaterHash(i + int2(1, 0));
-    const float c = jfgWaterHash(i + int2(0, 1));
-    const float d = jfgWaterHash(i + int2(1, 1));
-    return float3(lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y), du.x * lerp(b - a, d - c, u.y), du.y * lerp(c - a, d - b, u.x));
-}
-
-float jfgWaterNoise(float2 p) {
-    return jfgWaterNoiseD(p).x;
-}
-
-// One train of waves: noise stretched along its crests, which lie across the way it travels (dir), moving that way.
-// Height (x, 0-1) and slope over the world's x and z (yz).
-float3 jfgWaterTrain(float2 xz, float2 dir, float span, float travelled) {
-    const float2 across = float2(-dir.y, dir.x);
-    const float Stretch = 2.4f;
-    const float3 n = jfgWaterNoiseD(float2(dot(xz, dir) / span - travelled, dot(xz, across) / (span * Stretch)));
-    return float3(n.x, dir * (n.y / span) + across * (n.z / (span * Stretch)));
-}
-
-// The surface's height (x, world units) and slope (yz) at xz: three trains moving with the wind, each turned from the last
-// so they cross. Each fades out once a pixel covers more of the water than about half its length (footprint, world
-// units), where it would only shimmer.
-float3 jfgWaterWaves(float2 xz, float footprint, JfgFrame f) {
-    const float t = f.hifi4.x * f.hifi9.z * (0.5f + saturate(f.hifi4.w / 120.0f));
-    const float2 w = (dot(f.hifi5.xy, f.hifi5.xy) > 1e-4f) ? normalize(f.hifi5.xy) : float2(1.0f, 0.0f);
-    const float2 w2 = float2(w.x * 0.8f - w.y * 0.6f, w.x * 0.6f + w.y * 0.8f);
-    const float2 w3 = float2(w.x * 0.5f + w.y * 0.87f, -w.x * 0.87f + w.y * 0.5f);
-    const float3 fade = 1.0f - smoothstep(float3(22.0f, 8.0f, 3.0f), float3(55.0f, 20.0f, 8.0f), footprint.xxx);
-    return jfgWaterTrain(xz, w, 90.0f, t * 0.16f) * 2.2f * fade.x +
-        jfgWaterTrain(xz, w2, 34.0f, t * 0.34f) * 0.9f * fade.y +
-        jfgWaterTrain(xz, w3, 13.0f, t * 0.7f) * 0.32f * fade.z;
-}
+#include "JfgWater.hlsli"
 
 // A point of the world in the scene's picture: xy = uv, z = distance along the view direction (<= 0 behind the camera).
 float3 jfgWaterProject(float3 p, float aspect, JfgFrame f) {
@@ -1153,24 +1100,58 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
 
     float3 result = lerp(body, mirrored, fresnel);
 
-    // Foam where the view meets something just under the surface: the shore, a rock, legs. Broken up, drifting a little.
+    // The shore. Where the bed rises to the surface the water thins out to nothing: its colour, its mirror image and its
+    // ripples fade over the last few units of depth (they used to start at full strength at the waterline, a hard straight
+    // line across a sloping slab), and its edge washes in and out over the shallows, quicker in than out and not everywhere
+    // at once, with a line of foam at its front and the bed left wet where it has drawn back.
+    // How deep: straight down, to the level alone. The view's own way down meets a wall or a post right under the surface
+    // however deep the water beside it (a thin broken white line along every waterline), and what stands or swims in the
+    // water has its rings and its wake.
+    const float3 foamColor = (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f;
+#ifdef JFG_RAY_QUERY
+    if (f.hifi12.z > 0.5f) {
+        const float ShoreReach = 9.0f;
+        if (depth < ShoreReach * 2.0f) {
+            // From a little over the surface: right at the waterline a pixel's point lies a hair inside the shore, and a ray
+            // from there finds no bed at all (a thin straight line of deep water's colour along the water's edge).
+            const float Lift = 1.5f;
+            const JfgHit down = jfgTraceSolidOf(p + float3(0.0f, Lift, 0.0f), float3(0.0f, -1.0f, 0.0f), ShoreReach + Lift, true, f);
+            if (down.t >= 0.0f) {
+                const float bedDepth = max(down.t - Lift, 0.0f);
+                const float t = f.hifi4.x * f.hifi9.z;
+                // One wash every six seconds or so, its turn coming at another moment along the shore.
+                const float turn = frac(t * 0.17f + jfgWaterNoise(p.xz / 55.0f) * 2.0f + jfgWaterNoise(p.xz / 13.0f) * 0.35f);
+                const float in_ = (turn < 0.3f) ? smoothstep(0.0f, 0.3f, turn) : (1.0f - smoothstep(0.3f, 1.0f, turn));
+                const float drawnBack = 2.8f * (1.0f - in_); // the water's edge lies where the bed is this deep
+                const float over = bedDepth - drawnBack; // the water over the bed here; none where the wash has drawn back
+                const float3 bed = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).rgb;
+                // Wet: darker, and a little of the sky on it.
+                const float3 wet = bed * lerp(0.72f, 0.82f, in_) + mirrored * 0.03f;
+                result = lerp(wet, result, smoothstep(0.0f, 3.0f, over));
+                if (f.hifi11.z > 0.0f) {
+                    const float drift = t * 0.25f;
+                    const float broken = jfgWaterNoise(p.xz / 5.0f + drift) * 0.45f + jfgWaterNoise(p.xz / 1.9f - drift) * 0.35f + jfgWaterNoise(p.xz / 0.7f + drift * 2.0f) * 0.2f;
+                    // The front: thickest as the wash comes in, a thin broken line as it goes out.
+                    const float frontWidth = (0.45f + 1.0f * in_) * f.hifi11.z;
+                    const float front = (over > 0.0f) ? saturate(1.0f - over / frontWidth) * smoothstep(0.15f, 0.6f, broken + in_ * 0.35f) : 0.0f;
+                    // Behind it, foam in patches over the shallows, thinning out with depth.
+                    const float reach = 4.0f * f.hifi11.z;
+                    const float edge = (over > 0.0f) ? (1.0f - saturate(over / reach)) : 0.0f;
+                    const float patches = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
+                    result = lerp(result, foamColor, saturate(max(front * 0.85f, patches * 0.7f)));
+                }
+            }
+        }
+    }
+    else
+#endif
     if (f.hifi11.z > 0.0f) {
+        // Without rays: foam where the view meets something just under the surface, broken up, drifting a little.
         const float t = f.hifi4.x * f.hifi9.z * 0.25f;
         const float broken = jfgWaterNoise(p.xz / 5.0f + t) * 0.45f + jfgWaterNoise(p.xz / 1.9f - t) * 0.35f + jfgWaterNoise(p.xz / 0.7f + t * 2.0f) * 0.2f;
-        // The view's way down meets a wall or a post a hair under the surface however deep the water beside it, which drew a
-        // thin broken white line along every waterline (and round anything standing in front of the water, where multisampling
-        // puts the surface's point inside it). So only where the bed straight below is that near as well.
-        const float foamReach = 4.0f * f.hifi11.z;
-        float shallow = depth;
-#ifdef JFG_RAY_QUERY
-        if ((f.hifi12.z > 0.5f) && (depth < foamReach)) {
-            const JfgHit down = jfgTraceSolid(p + float3(0.0f, 0.05f, 0.0f), float3(0.0f, -1.0f, 0.0f), foamReach + 0.05f, f);
-            shallow = (down.t >= 0.0f) ? max(depth, down.t - 0.05f) : foamReach;
-        }
-#endif
-        const float edge = 1.0f - saturate(shallow / foamReach);
+        const float edge = 1.0f - saturate(depth / (4.0f * f.hifi11.z));
         const float foam = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
-        result = lerp(result, (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f, foam * 0.7f);
+        result = lerp(result, foamColor, foam * 0.7f);
     }
 
     // ... and in the churned water of a wake, in streaks that thin out as it settles.
@@ -1293,6 +1274,14 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
     }
     
+    // JFG PORT: High Fidelity's water seen from below, while the view is under it, is HifiUnder.hlsl's to draw (a window
+    // straight up, a mirror past that): the game's own sheet over it is left out.
+    if ((jfgFrame[0].hifi21.z > 0.5f) && ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) &&
+        (jfgFrame[0].hifi9.x > 0.5f) && (vertexWorldPos.w > 0.5f) && Blender::usesAlphaBlend(otherMode) && (otherMode.zMode() == ZMODE_XLU) && !otherMode.zUpd() &&
+        (jfgFlatNormal.y < -0.7f)) {
+        return false;
+    }
+
 #ifdef JFG_RAY_QUERY
     // JFG PORT: a see-through draw in a scene with High Fidelity's water has two turns (rt64_framebuffer_renderer.cpp): before
     // the water takes its copy of the scene, what the water lies over, so the water bends and tints it with all else under

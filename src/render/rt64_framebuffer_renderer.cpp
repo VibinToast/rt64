@@ -108,6 +108,12 @@ std::atomic<float> rt64_jfg_hifi_water[14] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0
 // ... how many scenes were drawn with it (while that keeps counting, the port leaves out the game's own ripple sprites: the
 // water shows rings itself). A count, not a flag: a game frame's side tasks have no such scene and would clear a flag,
 std::atomic<uint32_t> rt64_jfg_hifi_water_scenes{ 0 };
+// The view from under water (HifiUnder.hlsl). RT64 can't ask the level where its water is, the game can: each frame's eye
+// goes to the port, which asks the game for the water surface over it (its floor search) and answers with its height and
+// the time (steady clock, milliseconds; 0 = no water there). An answer older than half a second counts for nothing.
+std::atomic<float> rt64_jfg_hifi_eye[3] = { 0.0f, 0.0f, 0.0f };
+std::atomic<float> rt64_jfg_hifi_under_y{ 0.0f };
+std::atomic<int64_t> rt64_jfg_hifi_under_at{ 0 };
 // ... and what disturbed it lately, from the port (the game's thread): something coming down into it or leaving it (a ring
 // spreads from there) or moving through it (speed above 0: a piece of its wake, with the way it was going). The newest
 // JFG_RIPPLES are kept; each frame takes those still young enough to show, with their age (setJfgLights' frame).
@@ -1625,6 +1631,21 @@ namespace RT64 {
             previousCallType = InstanceDrawCall::Type::Unknown;
         };
         // JFG PORT: High Fidelity's air over the picture (HifiAir.hlsl), from the fog grid JfgFogCS.hlsl made before the frame.
+        // JFG PORT: High Fidelity's view from under water (HifiUnder.hlsl), while the eye is under it.
+        auto submitHifiUnder = [&]() {
+            if (!hifiUnderWater || !hifiWaterWanted || (hifiUnderPipeline == nullptr) || (ssaoNear <= 0.0f)) {
+                return;
+            }
+
+            interop::RasterParams underParams = {};
+            worker->commandList->setPipeline(hifiUnderPipeline);
+            worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
+            worker->commandList->setGraphicsPushConstants(0, &underParams);
+            worker->commandList->drawInstanced(3, 1, 0, 0);
+            previousPipeline = nullptr;
+            previousScissor = RenderRect();
+            previousCallType = InstanceDrawCall::Type::Unknown;
+        };
         auto submitHifiAir = [&]() {
             if (!hifiAirWanted || (ssaoNear <= 0.0f)) {
                 return;
@@ -1668,6 +1689,7 @@ namespace RT64 {
                 submitHifiFire();
                 submitHifiSpray();
                 submitHifiRain();
+                submitHifiUnder();
             }
 
             if (jfgRayReflect) {
@@ -1785,7 +1807,7 @@ namespace RT64 {
                     submitHifiWaterPicture();
                 }
 
-                if (hifiScene && hifiAirWanted) {
+                if (hifiScene && hifiAirWanted && !(hifiUnderWater && hifiWaterWanted)) { // from under water, the water is what lies between
                     switchToDepthRead();
                     submitHifiAir();
                     hifiAirAfter = true;
@@ -2751,6 +2773,7 @@ namespace RT64 {
         hifiWaterDepthPipeline = rasterShaderUber->hifiWaterDepthPipeline.get();
         hifiFirePipeline = rasterShaderUber->hifiFirePipeline.get();
         hifiSprayPipeline = rasterShaderUber->hifiSprayPipeline.get();
+        hifiUnderPipeline = rasterShaderUber->hifiUnderPipeline.get();
         hifiAirPipeline = rasterShaderUber->hifiAirPipeline.get();
         hifiRainPipeline = rasterShaderUber->hifiRainPipeline.get();
         hifiRainRayPipeline = rasterShaderUber->hifiRainRayPipeline.get();
@@ -4064,11 +4087,26 @@ namespace RT64 {
             jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi12.w = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi18.w = hifiAirReady() ? 1.0f : 0.0f; // recordJfgFog fills the grid before this frame draws
+
+            // The view from under water: this frame's eye for the port, and what it last said of the water over the eye.
+            const float eye[3] = { float(inverse[3][0]), float(inverse[3][1]), float(inverse[3][2]) };
+            for (uint32_t i = 0; i < 3; i++) {
+                rt64_jfg_hifi_eye[i].store(eye[i], std::memory_order_relaxed);
+            }
+
+            const int64_t underAt = rt64_jfg_hifi_under_at.load(std::memory_order_relaxed);
+            const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const float waterY = rt64_jfg_hifi_under_y.load(std::memory_order_relaxed);
+            hifiUnderWater = (jfgFrameData[0].hifi9.x > 0.5f) && (hifiUnderPipeline != nullptr) && (underAt != 0) && (nowMs - underAt < 500) && (eye[1] < waterY);
+            jfgFrameData[0].hifi21.z = hifiUnderWater ? 1.0f : 0.0f;
+            jfgFrameData[0].hifi21.w = waterY;
         }
         else {
             jfgFrameData[0].reflect.w = 0.0f;
             jfgFrameData[0].hifi9.x = 0.0f;
             jfgFrameData[0].hifi12.w = 0.0f;
+            jfgFrameData[0].hifi21.z = 0.0f;
+            hifiUnderWater = false;
         }
 
         jfgViewDrawData = nullptr;
