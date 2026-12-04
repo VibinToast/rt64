@@ -925,6 +925,85 @@ float jfgWaterOver(float3 p, float3 eye, JfgFrame f) {
 }
 #endif
 
+// Without ray tracing (High Fidelity on Low, or a card without it): what the water's mirror image meets in the scene's
+// picture under the water (jfgWaterPicture: the scene before the water, its distance along the view in alpha). The mirrored
+// ray goes out in steps, longer as it goes, until a step lands behind what the picture shows there; the last stretch is
+// then halved down to the spot, which counts if the picture's distance there is the ray's: where it's far off, the ray
+// only passed behind something in front of it (a character, a post) and goes on. (A step that lands only a little behind
+// counted outright first, and a bank seen at a slant, which the steps cross deep, mirrored as the sky.)
+// rgb, and how sure (a): less towards the picture's sides and far off, 0 where the ray leaves the picture by its
+// sides or meets nothing, so the sky's colour shows there. A ray that leaves by the top (what the near water mirrors is
+// mostly over the picture's top) takes the top rows' colour around where it left, blurred wide (one row's colour drew
+// straight streaks down the water): more of the same trees or walls, or the sky where that's what the top shows, rather
+// than the sky's colour under a forest. kind: 1 met something, 2 left by the top, 0 neither (view 44).
+float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspect, float2 pixel, JfgFrame f, out int kind) {
+    kind = 0;
+    const int Steps = 28;
+    const float Reach = 3000.0f;
+    // Each pixel's steps start a little further on than its neighbours' (interleaved gradient noise), so the steps don't
+    // show as bands; the anti-aliasing blends them.
+    const float dither = frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
+    const int2 last = int2(size) - 1;
+    float before = 0.0f;
+    bool wasInFront = true;
+    for (int i = 0; i < Steps; i++) {
+        const float s = (float(i) + dither) / float(Steps);
+        const float t = 3.0f + Reach * s * s;
+        const float3 at = jfgWaterProject(origin + R * t, aspect, f);
+        if ((at.z <= 1.0f) || any(at.xy < 0.0f) || any(at.xy > 1.0f)) {
+            if ((at.z > 1.0f) && (at.y < 0.0f) && (i > 0)) {
+                // Where it crossed the top: between the last step (on the picture) and this one.
+                const float3 was = jfgWaterProject(origin + R * before, aspect, f);
+                const float x = lerp(was.x, at.x, saturate(was.y / max(was.y - at.y, 1e-4f)));
+                const float side = saturate(min(x, 1.0f - x) * 12.0f);
+                float3 top = float3(0.0f, 0.0f, 0.0f);
+                for (int k = 0; k < 9; k++) {
+                    const float2 tap = float2(saturate(x + (float(k % 3) - 1.0f) * 0.04f), (0.5f + float(k / 3) * 0.03f * size.y) / size.y);
+                    top += jfgWaterPicture.SampleLevel(gLinearClampClampSampler, tap, 0).rgb;
+                }
+
+                kind = 2;
+                return float4(top / 9.0f, side * 0.7f);
+            }
+
+            break;
+        }
+
+        // The picture's distance comes a few percent off the true one (its near plane): a little leeway in front.
+        const float scene = jfgWaterPicture.Load(int3(min(int2(at.xy * size), last), 0)).a;
+        const bool inFront = (at.z - scene) <= -at.z * 0.01f;
+        if (!inFront && wasInFront) {
+            float lo = before;
+            float hi = t;
+            for (int j = 0; j < 5; j++) {
+                const float mid = (lo + hi) * 0.5f;
+                const float3 m = jfgWaterProject(origin + R * mid, aspect, f);
+                const float sceneMid = jfgWaterPicture.Load(int3(clamp(int2(m.xy * size), int2(0, 0), last), 0)).a;
+                if (m.z - sceneMid > -m.z * 0.01f) {
+                    hi = mid;
+                }
+                else {
+                    lo = mid;
+                }
+            }
+
+            const float3 hit = jfgWaterProject(origin + R * hi, aspect, f);
+            const float sceneHit = jfgWaterPicture.Load(int3(clamp(int2(hit.xy * size), int2(0, 0), last), 0)).a;
+            if (abs(hit.z - sceneHit) < max(20.0f, hit.z * 0.05f)) {
+                const float2 edge = saturate(min(hit.xy, 1.0f - hit.xy) * float2(12.0f, 8.0f));
+                const float sure = edge.x * edge.y * (1.0f - smoothstep(Reach * 0.6f, Reach, hi));
+                kind = 1;
+                return float4(jfgWaterPicture.SampleLevel(gLinearClampClampSampler, saturate(hit.xy), 0).rgb, sure);
+            }
+        }
+
+        wasInFront = inFront;
+        before = t;
+    }
+
+    return float4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
 float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbient) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
@@ -1085,6 +1164,7 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // tracing a ray goes that way and brings back what it hits, shaded from the scene itself: its texture, its colours, the sun
     // and the sky on it. (Reading it from the picture instead showed only what the camera saw: the rest fell back to the sky's
     // colour in patches with straight edges, and at a low camera, where most of the water mirrors, those were all one saw.)
+    // Without ray tracing that picture is all there is (jfgWaterScreenReflection), over the sky's colour where it has nothing.
     float3 R = reflect(-V, normalize(float3(n.x * 0.3f, 1.0f, n.z * 0.3f)));
     R.y = max(R.y, 0.02f);
     R = normalize(R);
@@ -1100,7 +1180,17 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
             mirrored = lerp(jfgHitColor(hit, origin, R, levelAmbient, f), mirrored, smoothstep(Reach * 0.7f, Reach, hit.t));
         }
     }
+    else
 #endif
+    {
+        int kind;
+        const float4 seen = jfgWaterScreenReflection(p + float3(0.0f, 1.5f, 0.0f), R, size, aspect, pixel, f, kind);
+        if ((f.hifi12.y > 43.5f) && (f.hifi12.y < 44.5f)) { // 44: how sure the picture's mirror image is: green met something, red left by the top
+            return float3((kind == 2) ? seen.a : 0.0f, (kind == 1) ? seen.a : 0.0f, (kind == 0) ? 0.15f : 0.0f);
+        }
+
+        mirrored = lerp(mirrored, seen.rgb, seen.a);
+    }
     // What's mirrored stays within what paper-white can show, or a bright sky washes out all that's under the water.
     mirrored = min(mirrored, 1.2f);
 
@@ -1164,12 +1254,14 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     else
 #endif
     if (f.hifi11.z > 0.0f) {
-        // Without rays: foam where the view meets something just under the surface, broken up, drifting a little.
+        // Without rays: foam where the view meets something just under the surface, broken up, drifting a little. In patches
+        // even right at the bank, as the rays' wash leaves it (it covered the last unit or so whole: a white line along every
+        // bank).
         const float t = f.hifi4.x * f.hifi9.z * 0.25f;
         const float broken = jfgWaterNoise(p.xz / 5.0f + t) * 0.45f + jfgWaterNoise(p.xz / 1.9f - t) * 0.35f + jfgWaterNoise(p.xz / 0.7f + t * 2.0f) * 0.2f;
         const float edge = 1.0f - saturate(depth / (4.0f * f.hifi11.z));
-        const float foam = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
-        result = lerp(result, foamColor, foam * 0.7f);
+        const float foam = smoothstep(0.75f - edge * 0.3f, 1.0f - edge * 0.3f, broken) * edge * edge;
+        result = lerp(result, foamColor, foam * 0.5f);
     }
 
     // ... and in the churned water of a wake, in streaks that thin out as it settles.
