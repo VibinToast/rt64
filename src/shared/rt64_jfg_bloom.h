@@ -22,7 +22,7 @@ namespace interop {
         float exposureBias; // expose: a multiplier on the adapted exposure
         float saturation;   // tone map: colour grade
         float gamma;        // tone map: colour grade, 1 = none
-        float padding2;
+        float padding2;     // tone map: sharpening after the temporal anti-aliasing (0-1, 0 = none)
         float liftR, liftG, liftB, padding3; // tone map: added to the shadows
         float gainR, gainG, gainB, padding4; // tone map: multiplied
     };

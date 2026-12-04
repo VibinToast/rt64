@@ -143,6 +143,7 @@ void rt64_jfg_hifi_ripple(float x, float y, float z, float strength, float dirX,
 // (units), dust. And the level's own fog, read from its draws: start, end (world units), colour (0-1), found (1).
 // High Fidelity's weather (the port's jfg_frame_lights): on, rain (0-1), drift x and z (units a second), wetness (0-1), lightning
 // flash (0-1), storm (0-1), and the Rain, Wetness and Puddles settings.
+std::atomic<float> rt64_jfg_hifi_taa[3] = { 1.0f, 0.1f, 0.3f }; // JFG PORT: High Fidelity's temporal anti-aliasing: on, how much of each new frame goes in, sharpening
 std::atomic<float> rt64_jfg_hifi_rain[10] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_air[7] = { 1.0f, 1.0f, 350.0f, 1.0f, 0.55f, 4000.0f, 0.3f };
 std::atomic<float> rt64_jfg_level_fog[6] = { 0.0f, 0.0f, 0.6f, 0.65f, 0.7f, 0.0f };
@@ -889,6 +890,16 @@ namespace RT64 {
         const bool hifiRainWanted = hifiWanted && (hifiWaterDepthPipeline != nullptr) && (hifiRainPipeline != nullptr) &&
             (rt64_jfg_hifi_rain[0].load(std::memory_order_relaxed) > 0.5f) && (rt64_jfg_hifi_rain[1].load(std::memory_order_relaxed) > 0.001f);
         const bool hifiPictureWanted = hifiWaterWanted || hifiFireWanted || hifiAirWanted || hifiRainWanted;
+        // ... and the anti-aliasing, which takes its own copy right before it blends.
+        // Only on the biggest picture of the frame: the game also draws the scene into a small one of its own (the N64's
+        // size), which would take the history's place every frame.
+        const uint64_t hifiTaaArea = targetsPresent ? (uint64_t(fbStorage->colorTarget->width) * fbStorage->colorTarget->height) : 0;
+        if (hifiWanted) {
+            hifiTaaAreaSeen = std::max(hifiTaaAreaSeen, hifiTaaArea);
+        }
+
+        const bool hifiTaaWanted = hifiWanted && hifiTaaActive && (hifiTaaPipeline != nullptr) && (hifiWaterDepthPipeline != nullptr) &&
+            (hifiTaaArea >= hifiTaaMainArea);
         const uint32_t SsaoMinDepthWrites = 12;
         const uint32_t sceneDrawCount = uint32_t(rasterScene.instanceIndices.size());
         uint32_t ssaoPosition = UINT32_MAX;
@@ -1558,6 +1569,7 @@ namespace RT64 {
             cb.gainR = rt64_jfg_hifi_gain[0].load(std::memory_order_relaxed);
             cb.gainG = rt64_jfg_hifi_gain[1].load(std::memory_order_relaxed);
             cb.gainB = rt64_jfg_hifi_gain[2].load(std::memory_order_relaxed);
+            cb.padding2 = hifiTaaWanted ? std::clamp(rt64_jfg_hifi_taa[2].load(std::memory_order_relaxed), 0.0f, 1.0f) : 0.0f;
             worker->commandList->setFramebuffer(fbStorage->colorWriteDepthRead.get());
             worker->commandList->setPipeline(hifiTonemapPipeline);
             worker->commandList->setGraphicsPipelineLayout(bloomPipelineLayout);
@@ -1663,6 +1675,72 @@ namespace RT64 {
             previousScissor = RenderRect();
             previousCallType = InstanceDrawCall::Type::Unknown;
         };
+        // JFG PORT: High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): the scene as it stands copied with its distances,
+        // blended with last frame's result where each point was, and the result kept for the next frame (t86).
+        auto submitHifiTaa = [&]() {
+            RenderTarget *colorTarget = fbStorage->colorTarget;
+            if (!hifiTaaWanted || (ssaoNear <= 0.0f) || (colorTarget->format != RenderTarget::colorBufferFormat(shaderLibrary->usesHDR))) {
+                return;
+            }
+
+            const uint32_t width = colorTarget->width;
+            const uint32_t height = colorTarget->height;
+            bool fresh = false;
+            if ((hifiTaaHistory == nullptr) || (hifiTaaWidth != width) || (hifiTaaHeight != height)) {
+                if (hifiTaaHistory != nullptr) {
+                    bloomSnapshotRetired.emplace_back(std::move(hifiTaaHistory));
+                }
+
+                RenderClearValue clear = RenderClearValue::Color(RenderColor(), colorTarget->format);
+                hifiTaaHistory = worker->device->createTexture(RenderTextureDesc::ColorTarget(width, height, colorTarget->format, RenderMultisampling(), &clear));
+                if (hifiTaaHistory == nullptr) {
+                    return;
+                }
+
+                hifiTaaHistory->setName("JFG TAA History");
+                hifiTaaWidth = width;
+                hifiTaaHeight = height;
+                descCommonSet->setTexture(descCommonSet->jfgTaaHistory, hifiTaaHistory.get(), RenderTextureLayout::SHADER_READ);
+                fresh = true;
+            }
+
+            if (!fresh) {
+                submitHifiWaterPicture(false);
+                const float aspect = float(width) / float(std::max(height, 1U));
+                interop::RasterParams taaParams = {};
+                memcpy(&taaParams.padding.x, &aspect, sizeof(float));
+                worker->commandList->setPipeline(hifiTaaPipeline);
+                worker->commandList->setScissors(RenderRect(0, 0, int32_t(width), int32_t(height)));
+                worker->commandList->setGraphicsPushConstants(0, &taaParams);
+                worker->commandList->drawInstanced(3, 1, 0, 0);
+                previousPipeline = nullptr;
+                previousScissor = RenderRect();
+                previousCallType = InstanceDrawCall::Type::Unknown;
+            }
+
+            // The result, kept for the next frame.
+            if (colorTarget->multisampling.sampleCount > 1) {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::RESOLVE_SOURCE),
+                    RenderTextureBarrier(hifiTaaHistory.get(), RenderTextureLayout::RESOLVE_DEST)
+                });
+                worker->commandList->resolveTexture(hifiTaaHistory.get(), colorTarget->texture.get());
+            }
+            else {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COPY_SOURCE),
+                    RenderTextureBarrier(hifiTaaHistory.get(), RenderTextureLayout::COPY_DEST)
+                });
+                worker->commandList->copyTexture(hifiTaaHistory.get(), colorTarget->texture.get());
+            }
+
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
+                RenderTextureBarrier(hifiTaaHistory.get(), RenderTextureLayout::SHADER_READ),
+                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COLOR_WRITE)
+            });
+            worker->commandList->setFramebuffer(fbStorage->colorWriteDepthRead.get());
+            hifiTaaWritten = true;
+        };
         auto submitHifiAir = [&]() {
             if (!hifiAirWanted || (ssaoNear <= 0.0f)) {
                 return;
@@ -1707,6 +1785,7 @@ namespace RT64 {
                 submitHifiSpray();
                 submitHifiRain();
                 submitHifiUnder();
+                submitHifiTaa();
             }
 
             if (jfgRayReflect) {
@@ -1927,6 +2006,11 @@ namespace RT64 {
                 rasterParams.renderIndex = i;
                 rasterParams.screenScale = triangles.screenScale;
                 rasterParams.screenOffset = triangles.screenOffset;
+                // JFG PORT: High Fidelity's anti-aliasing moves the scene's 3D draws by this frame's fraction of a pixel.
+                if (hifiTaaWanted && hifiScene && hifiLinear && (drawCall.type != InstanceDrawCall::Type::RegularRect)) {
+                    rasterParams.screenOffset.x += hifiTaaJitter[0] * 2.0f / float(std::max(fbStorage->colorTarget->width, 1U));
+                    rasterParams.screenOffset.y -= hifiTaaJitter[1] * 2.0f / float(std::max(fbStorage->colorTarget->height, 1U));
+                }
                 rasterParams.padding.x = ((drawCall.type == InstanceDrawCall::Type::IndexedTriangles) ? RASTER_JFG_INDEXED : 0) |
                     (jfgDebugWorld ? RASTER_JFG_DEBUG_WORLD : 0) | (triangles.jfgLevel ? RASTER_JFG_LEVEL : 0) | (triangles.jfgUnlit ? RASTER_JFG_UNLIT : 0) |
                     (jfgDebugNormal ? RASTER_JFG_DEBUG_NORMAL : 0) | (hifiLinear ? RASTER_JFG_LINEAR : 0) | (hifiAirAfter ? RASTER_JFG_AIR : 0) |
@@ -2791,6 +2875,7 @@ namespace RT64 {
         hifiFirePipeline = rasterShaderUber->hifiFirePipeline.get();
         hifiSprayPipeline = rasterShaderUber->hifiSprayPipeline.get();
         hifiUnderPipeline = rasterShaderUber->hifiUnderPipeline.get();
+        hifiTaaPipeline = rasterShaderUber->hifiTaaPipeline.get();
         hifiAirPipeline = rasterShaderUber->hifiAirPipeline.get();
         hifiRainPipeline = rasterShaderUber->hifiRainPipeline.get();
         hifiRainRayPipeline = rasterShaderUber->hifiRainRayPipeline.get();
@@ -4179,6 +4264,8 @@ namespace RT64 {
             jfgFrameData.emplace_back(interop::JfgFrame{}); // JFG PORT: the upload needs one
         }
 
+        hifiTaaActive = false; // JFG PORT: until this frame's camera says otherwise (below)
+
         // JFG PORT: the level camera's view to the world for the ray-traced ambient occlusion (SsaoPS), between the game
         // frame before and this one by the frame's weight, as the in-between frames are drawn.
         if ((jfgViewDrawData != nullptr) && (jfgViewTransforms < jfgViewDrawData->viewTransforms.size())) {
@@ -4204,6 +4291,46 @@ namespace RT64 {
             jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi12.w = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi18.w = hifiAirReady() ? 1.0f : 0.0f; // recordJfgFog fills the grid before this frame draws
+
+            // High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): this frame's jitter (Halton 2, 3 over eight frames), and the
+            // camera of the frame before, to find where each point was. A jump of the camera (a cut, a warp), a changed field of
+            // view or a frame without it starts afresh.
+            {
+                static const float Halton2[8] = { 0.5f, 0.25f, 0.75f, 0.125f, 0.625f, 0.375f, 0.875f, 0.0625f };
+                static const float Halton3[8] = { 1.0f / 3.0f, 2.0f / 3.0f, 1.0f / 9.0f, 4.0f / 9.0f, 7.0f / 9.0f, 2.0f / 9.0f, 5.0f / 9.0f, 8.0f / 9.0f };
+                const bool taaOn = (rt64_jfg_hifi_taa[0].load(std::memory_order_relaxed) > 0.5f) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0);
+                hifiTaaIndex = (hifiTaaIndex + 1) % 8;
+                hifiTaaJitter[0] = taaOn ? (Halton2[hifiTaaIndex] - 0.5f) : 0.0f;
+                hifiTaaJitter[1] = taaOn ? (Halton3[hifiTaaIndex] - 0.5f) : 0.0f;
+                const float eye3[3] = { float(inverse[3][0]), float(inverse[3][1]), float(inverse[3][2]) };
+                const float eyeMoved = std::sqrt((eye3[0] - hifiTaaPrevEye[0]) * (eye3[0] - hifiTaaPrevEye[0]) +
+                    (eye3[1] - hifiTaaPrevEye[1]) * (eye3[1] - hifiTaaPrevEye[1]) + (eye3[2] - hifiTaaPrevEye[2]) * (eye3[2] - hifiTaaPrevEye[2]));
+                const bool fresh = !hifiTaaPrevValid || !hifiTaaWritten || (eyeMoved > 400.0f) ||
+                    (std::abs(hifiTaaPrevTanHalf - jfgViewTanHalfFovY) > 0.02f * jfgViewTanHalfFovY);
+                for (uint32_t r = 0; r < 4; r++) {
+                    jfgFrameData[0].taaPrev[r] = fresh ? jfgFrameData[0].worldToView[r] :
+                        interop::float4{ hifiTaaPrevView[r * 4 + 0], hifiTaaPrevView[r * 4 + 1], hifiTaaPrevView[r * 4 + 2], hifiTaaPrevView[r * 4 + 3] };
+                }
+
+                jfgFrameData[0].taa = { hifiTaaJitter[0], hifiTaaJitter[1], taaOn ? 1.0f : 0.0f, fresh ? 1.0f : 0.0f };
+                jfgFrameData[0].taa2 = { fresh ? jfgViewTanHalfFovY : hifiTaaPrevTanHalf, std::clamp(rt64_jfg_hifi_taa[1].load(std::memory_order_relaxed), 0.02f, 1.0f), 0.0f, 0.0f };
+                for (uint32_t r = 0; r < 4; r++) {
+                    for (uint32_t c = 0; c < 4; c++) {
+                        hifiTaaPrevView[r * 4 + c] = float(view[r][c]);
+                    }
+                }
+
+                for (uint32_t i = 0; i < 3; i++) {
+                    hifiTaaPrevEye[i] = eye3[i];
+                }
+
+                hifiTaaPrevTanHalf = jfgViewTanHalfFovY;
+                hifiTaaPrevValid = (jfgViewTanHalfFovY > 0.0f);
+                hifiTaaActive = taaOn && hifiTaaPrevValid;
+                hifiTaaWritten = false;
+                hifiTaaMainArea = hifiTaaAreaSeen;
+                hifiTaaAreaSeen = 0;
+            }
 
             // The view from under water: this frame's eye for the port, and what it last said of the water over the eye.
             const float eye[3] = { float(inverse[3][0]), float(inverse[3][1]), float(inverse[3][2]) };

@@ -85,6 +85,19 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
 #elif defined(BLOOM_TONEMAP)
     // Scene light -> display colour; the HUD then draws over it as it always did.
     float3 c = hifiAces(loadInput(p));
+    // Sharpening after the temporal anti-aliasing (padding2: 0-1), which softens textures a little: contrast-adaptive, the
+    // way AMD's CAS does it, so edges that are already sharp and flat areas are left as they are.
+    if (gConstants.padding2 > 0.0f) {
+        const float3 north = hifiAces(loadInput(clamp(p + int2(0, -1), int2(0, 0), maxP)));
+        const float3 south = hifiAces(loadInput(clamp(p + int2(0, 1), int2(0, 0), maxP)));
+        const float3 west = hifiAces(loadInput(clamp(p + int2(-1, 0), int2(0, 0), maxP)));
+        const float3 east = hifiAces(loadInput(clamp(p + int2(1, 0), int2(0, 0), maxP)));
+        const float3 lo = min(c, min(min(north, south), min(west, east)));
+        const float3 hi = max(c, max(max(north, south), max(west, east)));
+        const float3 room = saturate(min(lo, 1.0f - hi) / max(hi, 1e-4f));
+        const float3 weight = sqrt(room) * (-1.0f / lerp(8.0f, 5.0f, saturate(gConstants.padding2)));
+        c = saturate((c + (north + south + west + east) * weight) / (1.0f + 4.0f * weight));
+    }
     c = c * float3(gConstants.gainR, gConstants.gainG, gConstants.gainB) + float3(gConstants.liftR, gConstants.liftG, gConstants.liftB) * (1.0f - c);
     const float luma = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
     c = max(lerp(luma.xxx, c, gConstants.saturation), 0.0f);

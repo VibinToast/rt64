@@ -118,6 +118,7 @@ namespace RT64 {
         RenderPipeline *hifiFirePipeline = nullptr; // JFG PORT: embers, smoke and heat haze (HifiFire.hlsl)
         RenderPipeline *hifiSprayPipeline = nullptr; // JFG PORT: drops and mist over disturbed water (HifiSpray.hlsl)
         RenderPipeline *hifiUnderPipeline = nullptr; // JFG PORT: the view from under water (HifiUnder.hlsl)
+        RenderPipeline *hifiTaaPipeline = nullptr; // JFG PORT: temporal anti-aliasing (HifiTaa.hlsl)
         bool hifiUnderWater = false; // ... this frame's eye is under the water the port found over it
         static const uint32_t HifiSprayQuadsPerRing = 161; // 160 drops (the last 12 are mist round a hard hit), 1 puff of mist over it (as in HifiSpray.hlsl)
         uint32_t hifiSprayRings = 0; // how many disturbances this frame carries (JfgFrame's ripples)
@@ -191,6 +192,21 @@ namespace RT64 {
         uint32_t jfgReflectWidth = 0, jfgReflectHeight = 0;
         RenderFormat jfgReflectFormat = RenderFormat::UNKNOWN;
         std::unique_ptr<RenderTexture> hifiWaterPicture; // the scene under High Fidelity's water, its depth in alpha (t82)
+        // High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): its result kept for the next frame (t86), this frame's jitter
+        // (pixels), and the camera of the frame before.
+        std::unique_ptr<RenderTexture> hifiTaaHistory;
+        uint32_t hifiTaaWidth = 0;
+        uint32_t hifiTaaHeight = 0;
+        bool hifiTaaActive = false;
+        bool hifiTaaWritten = false; // the history was written by the frame before
+        uint64_t hifiTaaMainArea = 0; // the biggest picture High Fidelity drew last frame: only that one gets the anti-aliasing
+        uint64_t hifiTaaAreaSeen = 0; // ... and this frame so far
+        uint32_t hifiTaaIndex = 0;
+        float hifiTaaJitter[2] = { 0.0f, 0.0f };
+        float hifiTaaPrevView[16] = {};
+        float hifiTaaPrevTanHalf = 0.0f;
+        float hifiTaaPrevEye[3] = { 0.0f, 0.0f, 0.0f };
+        bool hifiTaaPrevValid = false;
         std::unique_ptr<RenderFramebuffer> hifiWaterFramebuffer;
         std::vector<std::unique_ptr<RenderFramebuffer>> hifiWaterFramebufferRetired;
         uint32_t hifiWaterWidth = 0, hifiWaterHeight = 0;

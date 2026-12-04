@@ -101,6 +101,10 @@ namespace interop {
                             // fog grid is there (1)
         float4 hifi21;      // water's rings and wakes (RasterPS jfgWaterRings): x = how many disturbances jfgRipples holds,
                             // y = their strength (the Water page's setting)
+        float4 taaPrev[4];  // temporal anti-aliasing (HifiTaa.hlsl): last frame's world to view space (rows, as worldToView)
+        float4 taa;         // x, y = this frame's jitter (pixels, right and down), z = on (1), w = start afresh (1: a cut, the
+                            // first frame, a changed field of view)
+        float4 taa2;        // x = last frame's tan(half the vertical field of view), y = how much of the new frame goes in (0-1)
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

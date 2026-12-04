@@ -36,6 +36,8 @@
 #include "shaders/HifiSprayPS.hlsl.spirv.h"
 #include "shaders/HifiUnderVS.hlsl.spirv.h"
 #include "shaders/HifiUnderPS.hlsl.spirv.h"
+#include "shaders/HifiTaaVS.hlsl.spirv.h"
+#include "shaders/HifiTaaPS.hlsl.spirv.h"
 #include "shaders/HifiAirVS.hlsl.spirv.h"
 #include "shaders/HifiAirPS.hlsl.spirv.h"
 #include "shaders/HifiRainVS.hlsl.spirv.h"
@@ -83,6 +85,8 @@
 #   include "shaders/HifiSprayPS.hlsl.dxil.h"
 #   include "shaders/HifiUnderVS.hlsl.dxil.h"
 #   include "shaders/HifiUnderPS.hlsl.dxil.h"
+#   include "shaders/HifiTaaVS.hlsl.dxil.h"
+#   include "shaders/HifiTaaPS.hlsl.dxil.h"
 #   include "shaders/HifiAirVS.hlsl.dxil.h"
 #   include "shaders/HifiAirPS.hlsl.dxil.h"
 #   include "shaders/HifiRainVS.hlsl.dxil.h"
@@ -129,6 +133,8 @@
 #   include "shaders/HifiSprayPS.hlsl.metal.h"
 #   include "shaders/HifiUnderVS.hlsl.metal.h"
 #   include "shaders/HifiUnderPS.hlsl.metal.h"
+#   include "shaders/HifiTaaVS.hlsl.metal.h"
+#   include "shaders/HifiTaaPS.hlsl.metal.h"
 #   include "shaders/HifiAirVS.hlsl.metal.h"
 #   include "shaders/HifiAirPS.hlsl.metal.h"
 #   include "shaders/HifiRainVS.hlsl.metal.h"
@@ -1002,6 +1008,50 @@ namespace RT64 {
                 underDesc.vertexShader = underVS.get();
                 underDesc.pixelShader = underPS.get();
                 hifiUnderPipeline = device->createGraphicsPipeline(underDesc);
+            }
+        }
+
+        // JFG PORT: High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): a full-screen triangle written over the scene, its
+        // colour only (the alpha stays as the scene left it), no depth.
+        {
+            std::unique_ptr<RenderShader> taaVS, taaPS;
+            switch (shaderFormat) {
+#   ifdef _WIN32
+            case RenderShaderFormat::DXIL:
+                taaVS = device->createShader(HifiTaaVSBlobDXIL, std::size(HifiTaaVSBlobDXIL), "VSMain", shaderFormat);
+                taaPS = device->createShader(HifiTaaPSBlobDXIL, std::size(HifiTaaPSBlobDXIL), "PSMain", shaderFormat);
+                break;
+#   endif
+            case RenderShaderFormat::SPIRV:
+                taaVS = device->createShader(HifiTaaVSBlobSPIRV, std::size(HifiTaaVSBlobSPIRV), "VSMain", shaderFormat);
+                taaPS = device->createShader(HifiTaaPSBlobSPIRV, std::size(HifiTaaPSBlobSPIRV), "PSMain", shaderFormat);
+                break;
+#   ifdef __APPLE__
+            case RenderShaderFormat::METAL:
+                taaVS = device->createShader(HifiTaaVSBlobMSL, std::size(HifiTaaVSBlobMSL), "VSMain", shaderFormat);
+                taaPS = device->createShader(HifiTaaPSBlobMSL, std::size(HifiTaaPSBlobMSL), "PSMain", shaderFormat);
+                break;
+#   endif
+            default:
+                break;
+            }
+
+            if ((taaVS != nullptr) && (taaPS != nullptr)) {
+                RenderGraphicsPipelineDesc taaDesc;
+                taaDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+                taaDesc.renderTargetBlend[0].renderTargetWriteMask = uint8_t(RenderColorWriteEnable::RED) | uint8_t(RenderColorWriteEnable::GREEN) | uint8_t(RenderColorWriteEnable::BLUE);
+                taaDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+                taaDesc.renderTargetCount = 1;
+                taaDesc.cullMode = RenderCullMode::NONE;
+                taaDesc.depthEnabled = false;
+                taaDesc.depthWriteEnabled = false;
+                taaDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+                taaDesc.multisampling = multisampling;
+                taaDesc.pipelineLayout = pipelineLayout.get();
+                taaDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+                taaDesc.vertexShader = taaVS.get();
+                taaDesc.pixelShader = taaPS.get();
+                hifiTaaPipeline = device->createGraphicsPipeline(taaDesc);
             }
         }
 
