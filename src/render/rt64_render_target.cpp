@@ -21,6 +21,12 @@
 
 std::atomic<int> rt64_jfg_float_target{ 0 }; // JFG PORT: fixed when the renderer starts (rt64_application.cpp)
 std::atomic<int> rt64_jfg_float_wanted{ 0 }; // JFG PORT: the option, from the port
+// JFG PORT: HDR output. wanted: the option, read when the swap chain is made; active: the swap chain is in scRGB (the
+// display shows HDR); the paper white's and the peak's brightness in nits, read every frame.
+std::atomic<int> rt64_jfg_hdr_wanted{ 0 };
+std::atomic<int> rt64_jfg_hdr_active{ 0 };
+std::atomic<float> rt64_jfg_hdr_paper_white{ 200.0f };
+std::atomic<float> rt64_jfg_hdr_peak{ 1000.0f };
 
 namespace RT64 {
     // RenderTarget

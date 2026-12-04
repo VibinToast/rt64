@@ -762,6 +762,23 @@ namespace RT64 {
         }
     };
 
+    // JFG PORT: HDR output (HdrPresentPS.hlsl).
+    struct HdrPresentDescriptorSet : RenderDescriptorSetBase {
+        uint32_t gScene;
+        uint32_t gUi;
+
+        HdrPresentDescriptorSet(RenderDevice *device = nullptr) {
+            builder.begin();
+            gScene = builder.addTexture(1);
+            gUi = builder.addTexture(2);
+            builder.end();
+
+            if (device != nullptr) {
+                create(device);
+            }
+        }
+    };
+
     struct VideoInterfaceDescriptorSet : RenderDescriptorSetBase {
         uint32_t gInput;
         uint32_t gSampler;

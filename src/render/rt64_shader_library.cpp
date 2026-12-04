@@ -51,6 +51,7 @@
 #include "shaders/FullScreenVS.hlsl.spirv.h"
 #include "shaders/Im3DVS.hlsl.spirv.h"
 #include "shaders/ComposePS.hlsl.spirv.h"
+#include "shaders/HdrPresentPS.hlsl.spirv.h"
 #include "shaders/DebugPS.hlsl.spirv.h"
 #include "shaders/Im3DPS.hlsl.spirv.h"
 #include "shaders/PostProcessPS.hlsl.spirv.h"
@@ -99,6 +100,7 @@
 #   include "shaders/FullScreenVS.hlsl.dxil.h"
 #   include "shaders/Im3DVS.hlsl.dxil.h"
 #   include "shaders/ComposePS.hlsl.dxil.h"
+#   include "shaders/HdrPresentPS.hlsl.dxil.h"
 #   include "shaders/DebugPS.hlsl.dxil.h"
 #   include "shaders/Im3DPS.hlsl.dxil.h"
 #   include "shaders/PostProcessPS.hlsl.dxil.h"
@@ -144,6 +146,7 @@
 #   include "shaders/FullScreenVS.hlsl.metal.h"
 #   include "shaders/Im3DVS.hlsl.metal.h"
 #   include "shaders/ComposePS.hlsl.metal.h"
+#   include "shaders/HdrPresentPS.hlsl.metal.h"
 #   include "shaders/DebugPS.hlsl.metal.h"
 #   include "shaders/Im3DPS.hlsl.metal.h"
 #   include "shaders/PostProcessPS.hlsl.metal.h"
@@ -651,7 +654,8 @@ namespace RT64 {
             RenderGraphicsPipelineDesc pipelineDesc;
             pipelineDesc.vertexShader = fullScreenVertexShader.get();
             pipelineDesc.pixelShader = regularShader.get();
-            pipelineDesc.renderTargetFormat[0] = RenderFormat::B8G8R8A8_UNORM; // TODO: Use whatever format the swap chain was created with.
+            // JFG PORT: with HDR output the VI draws into a float picture of its own (PresentQueue), not the swap chain.
+            pipelineDesc.renderTargetFormat[0] = (rt64_jfg_hdr_active.load() != 0) ? RenderFormat::R16G16B16A16_FLOAT : RenderFormat::B8G8R8A8_UNORM; // TODO: Use whatever format the swap chain was created with.
             pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
             pipelineDesc.renderTargetCount = 1;
             pipelineDesc.pipelineLayout = videoInterfaceNearest.pipelineLayout.get();
@@ -670,6 +674,26 @@ namespace RT64 {
             pipelineDesc.pixelShader = pixelShader.get();
             pipelineDesc.pipelineLayout = videoInterfacePixel.pipelineLayout.get();
             videoInterfacePixel.pipeline = device->createGraphicsPipeline(pipelineDesc);
+        }
+
+        // JFG PORT: HDR output (HdrPresentPS.hlsl): the picture and the UI onto the scRGB swap chain.
+        {
+            HdrPresentDescriptorSet descriptorSet;
+            layoutBuilder.begin();
+            layoutBuilder.addPushConstant(0, 0, sizeof(float) * 4, RenderShaderStageFlag::PIXEL);
+            layoutBuilder.addDescriptorSet(descriptorSet);
+            layoutBuilder.end();
+            hdrPresent.pipelineLayout = layoutBuilder.create(device);
+
+            std::unique_ptr<RenderShader> pixelShader = device->createShader(CREATE_SHADER_INPUTS(HdrPresentPSBlobDXIL, HdrPresentPSBlobSPIRV, HdrPresentPSBlobMSL, "PSMain", shaderFormat));
+            RenderGraphicsPipelineDesc pipelineDesc;
+            pipelineDesc.vertexShader = fullScreenVertexShader.get();
+            pipelineDesc.pixelShader = pixelShader.get();
+            pipelineDesc.renderTargetFormat[0] = RenderFormat::R16G16B16A16_FLOAT;
+            pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+            pipelineDesc.renderTargetCount = 1;
+            pipelineDesc.pipelineLayout = hdrPresent.pipelineLayout.get();
+            hdrPresent.pipeline = device->createGraphicsPipeline(pipelineDesc);
         }
     }
 

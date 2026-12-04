@@ -2,6 +2,7 @@
 // RT64
 //
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -277,6 +278,29 @@ namespace RT64 {
             }
         }
 
+        // JFG PORT: HDR output's two textures, at the swap chain's size.
+        const bool jfgHdr = ext.swapChain->isHdr();
+        if (jfgHdr && ((hdrSceneTexture == nullptr) || (hdrWidth != ext.swapChain->getWidth()) || (hdrHeight != ext.swapChain->getHeight()))) {
+            hdrWidth = ext.swapChain->getWidth();
+            hdrHeight = ext.swapChain->getHeight();
+            hdrSceneFramebuffer.reset();
+            hdrUiFramebuffer.reset();
+            hdrSceneTexture = ext.device->createTexture(RenderTextureDesc::ColorTarget(hdrWidth, hdrHeight, RenderFormat::R16G16B16A16_FLOAT));
+            hdrSceneTexture->setName("JFG HDR Picture");
+            hdrUiTexture = ext.device->createTexture(RenderTextureDesc::ColorTarget(hdrWidth, hdrHeight, RenderFormat::B8G8R8A8_UNORM));
+            hdrUiTexture->setName("JFG HDR UI");
+            const RenderTexture *sceneTexture = hdrSceneTexture.get();
+            hdrSceneFramebuffer = ext.device->createFramebuffer(RenderFramebufferDesc(&sceneTexture, 1));
+            const RenderTexture *uiTexture = hdrUiTexture.get();
+            hdrUiFramebuffer = ext.device->createFramebuffer(RenderFramebufferDesc(&uiTexture, 1));
+            if (hdrDescriptorSet == nullptr) {
+                hdrDescriptorSet = std::make_unique<HdrPresentDescriptorSet>(ext.device);
+            }
+
+            hdrDescriptorSet->setTexture(hdrDescriptorSet->gScene, hdrSceneTexture.get(), RenderTextureLayout::SHADER_READ);
+            hdrDescriptorSet->setTexture(hdrDescriptorSet->gUi, hdrUiTexture.get(), RenderTextureLayout::SHADER_READ);
+        }
+
         // Create the framebuffers if necessary.
         if (swapChainFramebuffers.empty()) {
             uint32_t textureCount = ext.swapChain->getTextureCount();
@@ -367,7 +391,15 @@ namespace RT64 {
                     }
                 }
                 
-                commandList->setFramebuffer(swapChainFramebuffer);
+                // JFG PORT: with HDR output the picture goes to a float texture first (see hdrSceneTexture).
+                if (jfgHdr) {
+                    commandList->barriers(RenderBarrierStage::GRAPHICS, {
+                        RenderTextureBarrier(hdrSceneTexture.get(), RenderTextureLayout::COLOR_WRITE),
+                        RenderTextureBarrier(hdrUiTexture.get(), RenderTextureLayout::COLOR_WRITE)
+                    });
+                }
+
+                commandList->setFramebuffer(jfgHdr ? hdrSceneFramebuffer.get() : swapChainFramebuffer);
                 commandList->clearColor();
 
                 if (renderParams.texture != nullptr) {
@@ -394,15 +426,46 @@ namespace RT64 {
                     rt64_jfg_present_info.frameWeight = ((framesToPresent > 1) && (i < 16)) ? frameCounters.jfgWeights[i] : 1.0f;
                 }
 
+                // JFG PORT: with HDR output the UI (the hook's and the inspector's) is drawn over transparent black on its own.
+                RenderFramebuffer *uiFramebuffer = swapChainFramebuffer;
+                if (jfgHdr) {
+                    uiFramebuffer = hdrUiFramebuffer.get();
+                    commandList->setFramebuffer(uiFramebuffer);
+                    commandList->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
+                }
+
                 RenderHookDraw *drawHook = GetRenderHookDraw();
                 if (drawHook != nullptr) {
-                    drawHook(commandList, swapChainFramebuffer);
+                    drawHook(commandList, uiFramebuffer);
                 }
 
                 {
                     const std::scoped_lock lock(inspectorMutex);
                     if (inspector != nullptr) {
                         inspector->draw(commandList);
+                    }
+
+                    // JFG PORT: the picture and the UI onto the scRGB swap chain (HdrPresentPS.hlsl).
+                    if (jfgHdr) {
+                        commandList->barriers(RenderBarrierStage::GRAPHICS, {
+                            RenderTextureBarrier(hdrSceneTexture.get(), RenderTextureLayout::SHADER_READ),
+                            RenderTextureBarrier(hdrUiTexture.get(), RenderTextureLayout::SHADER_READ)
+                        });
+
+                        static const char *const paperWhiteEnv = std::getenv("JFG_HDR_PAPER_WHITE"); // for testing, over the option
+                        const float hdrConstants[4] = {
+                            std::clamp((paperWhiteEnv != nullptr) ? float(std::atof(paperWhiteEnv)) : rt64_jfg_hdr_paper_white.load(std::memory_order_relaxed), 80.0f, 1000.0f),
+                            std::clamp(rt64_jfg_hdr_peak.load(std::memory_order_relaxed), 80.0f, 10000.0f), 0.0f, 0.0f
+                        };
+
+                        commandList->setFramebuffer(swapChainFramebuffer);
+                        commandList->setPipeline(ext.shaderLibrary->hdrPresent.pipeline.get());
+                        commandList->setGraphicsPipelineLayout(ext.shaderLibrary->hdrPresent.pipelineLayout.get());
+                        commandList->setGraphicsDescriptorSet(hdrDescriptorSet->get(), 0);
+                        commandList->setViewports(RenderViewport(0.0f, 0.0f, float(hdrWidth), float(hdrHeight)));
+                        commandList->setScissors(RenderRect(0, 0, int32_t(hdrWidth), int32_t(hdrHeight)));
+                        commandList->setGraphicsPushConstants(0, hdrConstants);
+                        commandList->drawInstanced(3, 1, 0, 0);
                     }
                     
                     commandList->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));

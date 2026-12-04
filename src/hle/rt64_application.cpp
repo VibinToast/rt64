@@ -353,6 +353,16 @@ namespace RT64 {
         swapChainDesc.format = RenderFormat::B8G8R8A8_UNORM;
         swapChainDesc.textureCount = (userConfig.displayBuffering == UserConfiguration::DisplayBuffering::Triple) ? 3 : 2;
 
+        // JFG PORT: HDR output (JFG_HDR wins over the option). scRGB where the display shows HDR; plume falls back otherwise.
+        // JFG_HDR=2: scRGB on an SDR display too, for testing (there 1.0 shows as SDR white: with a paper white of 80 nits,
+        // JFG_HDR_PAPER_WHITE=80, the picture must look exactly as without HDR output).
+        const char *jfgHdr = std::getenv("JFG_HDR");
+        if ((jfgHdr != nullptr) ? (std::atoi(jfgHdr) != 0) : (::rt64_jfg_hdr_wanted.load() != 0)) {
+            swapChainDesc.format = RenderFormat::R16G16B16A16_FLOAT;
+            swapChainDesc.hdrLinear = true;
+            swapChainDesc.hdrEvenOnSdr = (jfgHdr != nullptr) && (std::atoi(jfgHdr) == 2);
+        }
+
         // Enable present wait if supported by the device. We specify a max latency of 1 as we use it to wait right before the next
         // presentation call is issued.
         // 
@@ -366,6 +376,7 @@ namespace RT64 {
         }
 
         swapChain = presentGraphicsWorker->commandQueue->createSwapChain(swapChainDesc);
+        ::rt64_jfg_hdr_active.store(((swapChain != nullptr) && swapChain->isHdr()) ? 1 : 0); // JFG PORT
 
         // Before configuring multisampling, make sure the device actually supports it for the formats we'll use. If it doesn't, turn off antialiasing in the configuration.
         const RenderSampleCounts colorSampleCounts = device->getSampleCountsSupported(RenderTarget::colorBufferFormat(usesHDR));

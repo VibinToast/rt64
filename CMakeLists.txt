@@ -609,6 +609,7 @@ build_vertex_shader( rt64 "src/shaders/HifiAir.hlsl" "src/shaders/HifiAirVS.hlsl
 build_vertex_shader( rt64 "src/shaders/HifiRain.hlsl" "src/shaders/HifiRainVS.hlsl" "-D RAIN_VS")
 build_vertex_shader( rt64 "src/shaders/Im3DVS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/ComposePS.hlsl")
+build_pixel_shader(  rt64 "src/shaders/HdrPresentPS.hlsl") # JFG PORT: HDR output
 build_pixel_shader(  rt64 "src/shaders/DebugPS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/Im3DPS.hlsl")
 build_pixel_shader(  rt64 "src/shaders/PostProcessPS.hlsl")

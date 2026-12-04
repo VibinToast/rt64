@@ -29,6 +29,12 @@ float3 hifiLinearToSrgb(float3 c) {
     return lerp(c * 12.92f, 1.055f * pow(max(c, 1e-5f), 1.0f / 2.4f) - 0.055f, step(0.0031308f, c));
 }
 
+// The same curve carried on past 1 (HDR output's highlights; HdrPresentPS undoes it).
+float3 hifiLinearToSrgbWide(float3 c) {
+    c = max(c, 0.0f);
+    return lerp(c * 12.92f, 1.055f * pow(max(c, 1e-5f), 1.0f / 2.4f) - 0.055f, step(0.0031308f, c));
+}
+
 // Stephen Hill's fit of the ACES RRT and sRGB ODT, in linear sRGB.
 float3 hifiAces(float3 c) {
     const float3x3 toAces = float3x3(0.59719f, 0.35458f, 0.04823f, 0.07600f, 0.90834f, 0.01566f, 0.02840f, 0.13383f, 0.83777f);
@@ -84,7 +90,9 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     return float4(exposure.xxx, 1.0f);
 #elif defined(BLOOM_TONEMAP)
     // Scene light -> display colour; the HUD then draws over it as it always did.
-    float3 c = hifiAces(loadInput(p));
+    const float3 scene = loadInput(p);
+    float3 c = hifiAces(scene);
+    const float sdrLuma = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
     // Sharpening after the temporal anti-aliasing (padding2: 0-1), which softens textures a little: contrast-adaptive, the
     // way AMD's CAS does it, so edges that are already sharp and flat areas are left as they are.
     if (gConstants.padding2 > 0.0f) {
@@ -102,6 +110,18 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float luma = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
     c = max(lerp(luma.xxx, c, gConstants.saturation), 0.0f);
     c = pow(saturate(c), 1.0f / max(gConstants.gamma, 0.1f));
+    // HDR output (padding3: the display's peak over paper white). The same curve stretched to the peak (k * curve(x / k))
+    // gives nearly what the SDR one does around a lit white (scene 1: both about 0.62) and is darker below, brighter
+    // above: the brighter of the two, eased in from the upper mid-tones, so everything up to there looks as in SDR and only
+    // the highlights (the sun, glints, fire, lamps) go past paper white. The grade's colour is kept: its brightness is
+    // scaled by as much.
+    if (gConstants.padding3 > 1.0f) {
+        const float k = gConstants.padding3;
+        const float wideLuma = dot(hifiAces(scene / k) * k, float3(0.2126f, 0.7152f, 0.0722f));
+        const float lift = max(wideLuma / max(sdrLuma, 1e-4f), 1.0f);
+        c *= lerp(1.0f, lift, smoothstep(0.45f, 0.75f, sdrLuma));
+        return float4(hifiLinearToSrgbWide(c), 1.0f);
+    }
     return float4(hifiLinearToSrgb(c), 1.0f);
 #elif defined(BLOOM_BLUR)
     const float sigma = max(gConstants.sigma, 0.5f);

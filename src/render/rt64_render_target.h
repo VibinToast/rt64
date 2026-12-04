@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <stdint.h>
 
 #include "common/rt64_common.h"
@@ -12,6 +13,11 @@
 
 #include "rt64_descriptor_sets.h"
 #include "rt64_render_worker.h"
+
+extern std::atomic<int> rt64_jfg_hdr_wanted; // JFG PORT: HDR output (rt64_render_target.cpp)
+extern std::atomic<int> rt64_jfg_hdr_active;
+extern std::atomic<float> rt64_jfg_hdr_paper_white;
+extern std::atomic<float> rt64_jfg_hdr_peak;
 
 namespace RT64 {
     struct RenderWorker;

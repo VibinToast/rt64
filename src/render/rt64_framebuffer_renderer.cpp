@@ -1571,6 +1571,9 @@ namespace RT64 {
             cb.gainG = rt64_jfg_hifi_gain[1].load(std::memory_order_relaxed);
             cb.gainB = rt64_jfg_hifi_gain[2].load(std::memory_order_relaxed);
             cb.padding2 = hifiTaaWanted ? std::clamp(rt64_jfg_hifi_taa[2].load(std::memory_order_relaxed), 0.0f, 1.0f) : 0.0f;
+            // HDR output: how much brighter than paper white the highlights may go (the display's peak over it).
+            cb.padding3 = (rt64_jfg_hdr_active.load(std::memory_order_relaxed) != 0) ?
+                std::max(rt64_jfg_hdr_peak.load(std::memory_order_relaxed) / std::max(rt64_jfg_hdr_paper_white.load(std::memory_order_relaxed), 1.0f), 1.0f) : 0.0f;
             worker->commandList->setFramebuffer(fbStorage->colorWriteDepthRead.get());
             worker->commandList->setPipeline(hifiTonemapPipeline);
             worker->commandList->setGraphicsPipelineLayout(bloomPipelineLayout);

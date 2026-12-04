@@ -52,6 +52,15 @@ namespace RT64 {
         std::unique_ptr<RenderCommandSemaphore> acquiredSemaphore;
         std::vector<std::unique_ptr<RenderCommandSemaphore>> drawSemaphores;
         std::unique_ptr<VIRenderer> viRenderer;
+        // JFG PORT: HDR output (rt64_jfg_hdr_active): the VI draws the picture into a float texture and the UI is drawn over
+        // transparent black on its own; HdrPresentPS puts them onto the swap chain.
+        std::unique_ptr<RenderTexture> hdrSceneTexture;
+        std::unique_ptr<RenderTexture> hdrUiTexture;
+        std::unique_ptr<RenderFramebuffer> hdrSceneFramebuffer;
+        std::unique_ptr<RenderFramebuffer> hdrUiFramebuffer;
+        std::unique_ptr<HdrPresentDescriptorSet> hdrDescriptorSet;
+        uint32_t hdrWidth = 0;
+        uint32_t hdrHeight = 0;
         std::unique_ptr<Inspector> inspector;
         ProfilingTimer presentProfiler = ProfilingTimer(120);
         Timestamp presentTimestamp;
