@@ -193,14 +193,14 @@ void PSMain(in float4 pos : SV_POSITION
         const float2 at = float2(around * far + eye.x * cos(around) - eye.z * sin(around) + time * 0.5f, up * far + eye.y + time * 0.35f) / cell;
         const int2 c = int2(floor(at));
         const float3 h = underHash(c, layer);
-        if (h.z < 0.5f) {
+        if (h.z < 0.38f) {
             const float2 off = frac(at) - 0.5f - (h.xy - 0.5f) * 0.7f;
-            const float radius = lerp(0.035f, 0.08f, h.z * 2.0f);
+            const float radius = lerp(0.035f, 0.08f, h.z * 2.6f);
             specks += (1.0f - smoothstep(radius * 0.4f, radius, length(off))) * exp(-far / 120.0f) * lerp(0.5f, 1.0f, h.x);
         }
     }
 
-    color += specks * (hue * 0.6f + 0.4f) * (skyLight * 0.5f + sunLight * 0.25f) * atEye;
+    color += specks * (hue * 0.6f + 0.4f) * (skyLight * 0.5f + sunLight * 0.25f) * atEye * 0.7f;
     added.rgb = max(color, 0.0f);
     kept = float4(0.0f, 0.0f, 0.0f, 1.0f);
 }

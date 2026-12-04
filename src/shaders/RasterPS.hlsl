@@ -1025,12 +1025,9 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // comes out too near, and its outline would stay clear of the water's colour.)
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
-        // What is there may also lie a hair nearer than the surface: at a waterline, a pixel shared by the water and the bank
-        // it laps against has the bank's distance, and the water over it is a film (taken as water of unknown depth it was
-        // a line of deep water's colour along the edge). Further in front, it stands before the water and says nothing.
         const float seen = jfgWaterPicture.Load(int3(clamp(int2(underUV * size), int2(0, 0), int2(size) - 1), 0)).a;
-        if (seen > zWater - 2.0f) {
-            along = min(along, max(seen - zWater, 0.0f) * dist / zWater);
+        if (seen > zWater) {
+            along = min(along, (seen - zWater) * dist / zWater);
         }
     }
 #endif
