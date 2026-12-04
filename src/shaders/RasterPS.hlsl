@@ -983,10 +983,12 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 into = refract(-V, up, 0.75f);
     const float MaxAlong = 900.0f;
     float along = 24.0f / max(-into.y, 0.3f);
+    bool noBed = false; // the bent ray met nothing at all
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
         const JfgHit bed = jfgTraceSolidOf(p, into, MaxAlong, true, f);
         along = (bed.t >= 0.0f) ? bed.t : MaxAlong;
+        noBed = bed.t < 0.0f;
     }
     else
 #endif
@@ -1023,9 +1025,12 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // comes out too near, and its outline would stay clear of the water's colour.)
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
+        // What is there may also lie a hair nearer than the surface: at a waterline, a pixel shared by the water and the bank
+        // it laps against has the bank's distance, and the water over it is a film (taken as water of unknown depth it was
+        // a line of deep water's colour along the edge). Further in front, it stands before the water and says nothing.
         const float seen = jfgWaterPicture.Load(int3(clamp(int2(underUV * size), int2(0, 0), int2(size) - 1), 0)).a;
-        if (seen > zWater) {
-            along = min(along, (seen - zWater) * dist / zWater);
+        if (seen > zWater - 2.0f) {
+            along = min(along, max(seen - zWater, 0.0f) * dist / zWater);
         }
     }
 #endif
@@ -1110,8 +1115,10 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 foamColor = (skyLight + sunLight * saturate(f.sunDir.y) * 0.5f) * 0.9f;
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
+        // Also where the bent ray met nothing: at the waterline against a gently rising bank it starts a hair under the bank
+        // and finds no bed, which left a line of deep water's colour along the water's edge there.
         const float ShoreReach = 9.0f;
-        if (depth < ShoreReach * 2.0f) {
+        if ((depth < ShoreReach * 2.0f) || noBed) {
             // From a little over the surface: right at the waterline a pixel's point lies a hair inside the shore, and a ray
             // from there finds no bed at all (a thin straight line of deep water's colour along the water's edge).
             const float Lift = 1.5f;
@@ -1132,13 +1139,15 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
                     const float drift = t * 0.25f;
                     const float broken = jfgWaterNoise(p.xz / 5.0f + drift) * 0.45f + jfgWaterNoise(p.xz / 1.9f - drift) * 0.35f + jfgWaterNoise(p.xz / 0.7f + drift * 2.0f) * 0.2f;
                     // The front: thickest as the wash comes in, a thin broken line as it goes out.
+                    // (Broken up well, and never a solid coat: over a bank that dips under the water for a wide stretch it lay
+                    // there like paint.)
                     const float frontWidth = (0.45f + 1.0f * in_) * f.hifi11.z;
-                    const float front = (over > 0.0f) ? saturate(1.0f - over / frontWidth) * smoothstep(0.15f, 0.6f, broken + in_ * 0.35f) : 0.0f;
+                    const float front = (over > 0.0f) ? saturate(1.0f - over / frontWidth) * smoothstep(0.38f, 0.75f, broken + in_ * 0.2f) : 0.0f;
                     // Behind it, foam in patches over the shallows, thinning out with depth.
                     const float reach = 4.0f * f.hifi11.z;
                     const float edge = (over > 0.0f) ? (1.0f - saturate(over / reach)) : 0.0f;
                     const float patches = smoothstep(0.75f - edge * 0.5f, 1.0f - edge * 0.5f, broken) * edge * edge;
-                    result = lerp(result, foamColor, saturate(max(front * 0.85f, patches * 0.7f)));
+                    result = lerp(result, foamColor, saturate(max(front * 0.6f, patches * 0.5f)));
                 }
             }
         }

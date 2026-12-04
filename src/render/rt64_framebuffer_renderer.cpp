@@ -1637,6 +1637,8 @@ namespace RT64 {
                 return;
             }
 
+            // It writes the picture anew from the scene as it stands now, see-through draws and effects included: copied again.
+            submitHifiWaterPicture();
             interop::RasterParams underParams = {};
             worker->commandList->setPipeline(hifiUnderPipeline);
             worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
