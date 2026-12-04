@@ -19,8 +19,12 @@ StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
 
 #include "JfgSky.hlsli"
 
-static const float3 BetaR = float3(5.8e-3f, 13.5e-3f, 33.1e-3f);
-static const float BetaM = 21e-3f;
+// The air's and the haze's scattering: the real ones, times the Sky tab's strengths and colours (set in PSMain).
+static const float3 RealBetaR = float3(5.8e-3f, 13.5e-3f, 33.1e-3f);
+static const float RealBetaM = 21e-3f;
+static float3 BetaR = RealBetaR;
+static float3 BetaM = RealBetaM.xxx;
+static float HazeLean = 0.76f;
 static const float EarthRadius = 6360.0f;
 static const float TopRadius = 6420.0f;
 
@@ -72,7 +76,7 @@ float3 atmosphere(float3 dir, float3 sun, float horizon) {
     }
 
     const float sunUp = saturate(sun.y * 2.5f + 0.15f);
-    const float3 single = sumR * BetaR * (0.059683f * (1.0f + c * c)) + sumM * BetaM * phaseHG(c, 0.76f);
+    const float3 single = sumR * BetaR * (0.059683f * (1.0f + c * c)) + sumM * BetaM * phaseHG(c, HazeLean);
     return (single * 20.0f + ambient * 0.7f * sunUp) * 1.0f;
 }
 
@@ -104,8 +108,15 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float3 sun = f.sunDir.xyz;
     const float3 camera = f.camera.xyz;
     const float c = dot(dir, sun);
+    BetaR = RealBetaR * f.skyAir.x * f.skyAirColor.rgb;
+    BetaM = RealBetaM * f.skyAir.y * f.skyHazeColor.rgb;
+    HazeLean = f.skyAir.z;
 
     float3 color = atmosphere(dir, sun, f.hifi6.y) * f.hifi6.x * f.hifi8.rgb;
+    // The painted sky over it (Godot's procedural sky), as much as the Sky tab says.
+    if (f.skyAir.w > 0.0f) {
+        color = lerp(color, jfgPaintedSky(dir, sun, f) * f.hifi6.x, f.skyAir.w);
+    }
     const float night = saturate(-sun.y * 5.0f + 0.3f);
     if (night > 0.0f) {
         const float3 cell = floor(dir * 170.0f);
@@ -135,7 +146,8 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         float3 scattered = 0.0f;
         const float sunUp = saturate(sun.y * 4.0f);
         const float3 sunTint = exp(-opticalToSun(float3(0.0f, EarthRadius + 3.0f, 0.0f), normalize(float3(sun.x, max(sun.y, 0.02f), sun.z)))) * 7.0f * sunUp;
-        const float3 skyTint = atmosphere(float3(0.0f, 1.0f, 0.0f), sun, f.hifi6.y) * f.hifi6.x * f.hifi8.rgb * 1.1f + float3(0.02f, 0.02f, 0.03f);
+        const float3 overhead = lerp(atmosphere(float3(0.0f, 1.0f, 0.0f), sun, f.hifi6.y) * f.hifi8.rgb, jfgPaintedSky(float3(0.0f, 1.0f, 0.0f), sun, f), f.skyAir.w);
+        const float3 skyTint = overhead * f.hifi6.x * 1.1f + float3(0.02f, 0.02f, 0.03f);
         const float phase = lerp(phaseHG(c, -0.15f), phaseHG(c, 0.75f), 0.35f) * 12.566371f;
         for (int i = 0; (i < Steps) && (transmittance > 0.02f); i++) {
             const float3 p = camera + dir * (start + (float(i) + grain) * stepLength);

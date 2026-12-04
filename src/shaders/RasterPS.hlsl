@@ -872,6 +872,12 @@ float2 jfgWaterRings(float3 p, float footprint, JfgFrame f, out float splash, ou
 // over that way, from the same weather the sky pass draws them from.
 float3 jfgWaterSky(float3 p, float3 dir, float3 skyLight, float3 sunLight, JfgFrame f) {
     float3 sky = skyLight * lerp(1.1f, 0.5f, saturate(dir.y * 1.6f));
+    // The painted sky (the Sky tab): its own gradient and sun glow, at the sky light's brightness.
+    if ((f.hifi5.z > 0.5f) && (f.skyAir.w > 0.0f)) {
+        const float3 overhead = jfgPaintedSky(float3(0.0f, 1.0f, 0.0f), f.sunDir.xyz, f);
+        const float scale = dot(skyLight, float3(0.2126f, 0.7152f, 0.0722f)) / max(dot(overhead, float3(0.2126f, 0.7152f, 0.0722f)), 1e-3f);
+        sky = lerp(sky, jfgPaintedSky(dir, f.sunDir.xyz, f) * scale * 0.8f, f.skyAir.w);
+    }
     if ((f.hifi5.z > 0.5f) && (f.hifi4.y > 0.0f) && (dir.y > 0.02f)) {
         const float t = (f.hifi6.z + f.hifi4.z * 0.5f - p.y) / dir.y;
         // The sky pass carves its clouds out of this weather, so only the densest of it shows as cloud; soft-edged here, as the

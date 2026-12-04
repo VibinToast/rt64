@@ -6,6 +6,30 @@
 
 #pragma once
 
+// High Fidelity's painted sky, after Godot's ProceduralSkyMaterial (linear light, before the sky's brightness): the horizon's
+// colour blending into the top's going up and into the ground's going down, along a curve (lower: the horizon's colour stays
+// lower), and a glow round the sun, strongest at it, fading out along its own curve to its reach.
+float3 jfgPaintedSky(float3 dir, float3 sun, JfgFrame f) {
+    const float up = asin(clamp(dir.y, -1.0f, 1.0f)) / 1.5707963f; // 0 at the horizon, 1 overhead, -1 straight down
+    const float curve = max(f.skyHazeColor.w, 0.01f);
+    float3 color;
+    if (up >= 0.0f) {
+        color = lerp(f.skyHorizon.rgb, f.skyTop.rgb, saturate(1.0f - pow(1.0f - up, 1.0f / curve)));
+    }
+    else {
+        color = lerp(f.skyHorizon.rgb, f.skyGround.rgb, saturate(1.0f - pow(1.0f + up, 1.0f / curve)));
+    }
+
+    const float reach = max(f.skyTop.w, 0.01f);
+    const float angle = acos(clamp(dot(dir, sun), -1.0f, 1.0f));
+    if (angle < reach) {
+        const float toward = 1.0f - saturate(1.0f - pow(1.0f - angle / reach, 1.0f / max(f.skyHorizon.w, 0.01f)));
+        color += f.skyGlow.rgb * toward;
+    }
+
+    return color * f.skyAirColor.w;
+}
+
 float jfgHash2(float2 p) {
     float3 q = frac(float3(p.xyx) * 0.1031f);
     q += dot(q, q.yzx + 33.33f);

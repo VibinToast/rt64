@@ -106,6 +106,15 @@ namespace interop {
                             // first frame, a changed field of view)
         float4 taa2;        // x = last frame's tan(half the vertical field of view), y = how much of the new frame goes in (0-1),
                             // z = the main picture's aspect (RasterMotion)
+        // The sky's look (HifiSkyPS, JfgSky.hlsli jfgPaintedSky), after Godot's two sky materials. Colours are linear.
+        float4 skyAir;      // physical: x = the air's scattering (Rayleigh, 1 = real), y = the haze's (Mie), z = how much the haze
+                            // leans towards the sun (Henyey-Greenstein g), w = how much of the painted sky shows over it (0-1)
+        float4 skyAirColor; // rgb = what colour the air scatters (multiplies the real one), w = the painted sky's brightness
+        float4 skyHazeColor;// rgb = what colour the haze scatters, w = the painted gradient's curve (Godot's sky_curve)
+        float4 skyTop;      // painted: rgb = the colour overhead, w = the sun glow's reach (radians)
+        float4 skyHorizon;  // rgb = the colour at the horizon, w = the sun glow's curve (Godot's sun_curve)
+        float4 skyGround;   // rgb = the colour below the horizon, w = unused
+        float4 skyGlow;     // rgb = the sun glow's colour x its strength, w = unused
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

@@ -152,6 +152,10 @@ std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
 std::atomic<float> rt64_jfg_hifi_fires[32] = {};
 std::atomic<int> rt64_jfg_hifi_fire_count{ 0 };
 std::atomic<float> rt64_jfg_hifi_sky_params[11] = { 1.0f, 0.07f, 7000.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f };
+// JFG PORT: the sky's look (Sky tab; JfgFrame skyAir to skyGlow, in that order, 4 floats each, colours linear).
+std::atomic<float> rt64_jfg_hifi_sky_look[28] = {
+    1.0f, 1.0f, 0.76f, 0.0f,  1.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f, 1.0f, 0.15f,  0.12f, 0.18f, 0.27f, 0.5236f,
+    0.38f, 0.39f, 0.41f, 0.15f,  0.035f, 0.024f, 0.014f, 0.0f,  1.0f, 1.0f, 1.0f, 0.0f };
 std::atomic<int> rt64_jfg_hifi_sky_on{ 1 };
 std::atomic<float> rt64_jfg_hifi_clouds{ 0.45f };
 std::atomic<float> rt64_jfg_hifi_cloud_thickness{ 2800.0f };
@@ -4165,6 +4169,17 @@ namespace RT64 {
         frame.hifi6 = { hifiSkyParam(0), hifiSkyParam(1), hifiSkyParam(2), hifiSkyParam(3) };
         frame.hifi7 = { hifiSkyParam(4), hifiSkyParam(5), hifiSkyParam(6), hifiSkyParam(7) };
         frame.hifi8 = { hifiSkyParam(8), hifiSkyParam(9), hifiSkyParam(10), 0.0f };
+        {
+            float look[28];
+            for (int i = 0; i < 28; i++) look[i] = rt64_jfg_hifi_sky_look[i].load(std::memory_order_relaxed);
+            frame.skyAir = { look[0], look[1], look[2], hifiSkyOn ? look[3] : 0.0f };
+            frame.skyAirColor = { look[4], look[5], look[6], look[7] };
+            frame.skyHazeColor = { look[8], look[9], look[10], look[11] };
+            frame.skyTop = { look[12], look[13], look[14], look[15] };
+            frame.skyHorizon = { look[16], look[17], look[18], look[19] };
+            frame.skyGround = { look[20], look[21], look[22], look[23] };
+            frame.skyGlow = { look[24], look[25], look[26], look[27] };
+        }
         frame.hifi4 = { hifiTime, hifiCoverage, rt64_jfg_hifi_cloud_thickness.load(std::memory_order_relaxed), rt64_jfg_hifi_wind.load(std::memory_order_relaxed) };
         frame.hifi5 = { std::cos(hifiWindDir), std::sin(hifiWindDir), hifiSkyOn ? 1.0f : 0.0f, rt64_jfg_hifi_cloud_shadows.load(std::memory_order_relaxed) };
         auto hifiWaterParam = [](int i) { return rt64_jfg_hifi_water[i].load(std::memory_order_relaxed); };
@@ -4254,6 +4269,21 @@ namespace RT64 {
             frame.sky.x *= hifiSkyParam(8);
             frame.sky.y *= hifiSkyParam(9);
             frame.sky.z *= hifiSkyParam(10);
+            // The painted sky's colour (its top and horizon, as sRGB-like values as this is), by how much of it shows, at the
+            // physical sky light's brightness.
+            const float painted = frame.skyAir.w;
+            if (painted > 0.0f) {
+                auto toGamma = [](float c) { return powf(std::max(c, 0.0f), 1.0f / 2.2f); };
+                const float pr = toGamma((frame.skyTop.x + frame.skyHorizon.x) * 0.5f);
+                const float pg = toGamma((frame.skyTop.y + frame.skyHorizon.y) * 0.5f);
+                const float pb = toGamma((frame.skyTop.z + frame.skyHorizon.z) * 0.5f);
+                const float physLuma = frame.sky.x * 0.2126f + frame.sky.y * 0.7152f + frame.sky.z * 0.0722f;
+                const float paintLuma = std::max(pr * 0.2126f + pg * 0.7152f + pb * 0.0722f, 1e-3f);
+                const float k = physLuma / paintLuma;
+                frame.sky.x += (pr * k - frame.sky.x) * painted;
+                frame.sky.y += (pg * k - frame.sky.y) * painted;
+                frame.sky.z += (pb * k - frame.sky.z) * painted;
+            }
         }
 
         frame.hifi3 = { rt64_jfg_hifi_detail.load(std::memory_order_relaxed), rt64_jfg_hifi_parallax.load(std::memory_order_relaxed),
