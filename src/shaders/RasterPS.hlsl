@@ -988,8 +988,22 @@ float3 jfgPictureNormal(int2 px, float2 size, float aspect, JfgFrame f) {
 // (it mirrored the sunlit top, a pale copy of each island hanging under it). And the picture is from before the water: where it
 // shows something under the water, seen through it (an island's foot, the bed), the ray goes on past it (that came up in the
 // mirror as a band of the bed's green under each island). kind: 1 met something, 2 left by the top, 0 neither (view 44).
+// Whether what the picture shows at a pixel lies under the water (seen through it from above: an island's sunken foot, the bed).
+bool jfgPictureUnderWater(int2 px, float2 size, float aspect, float waterY, JfgFrame f) {
+    const float3 v = jfgPictureViewPos(px, size, aspect, f);
+    return (f.viewToWorld[0].y * v.x + f.viewToWorld[1].y * v.y + f.viewToWorld[2].y * v.z + f.viewToWorld[3].y) < waterY;
+}
+
 float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspect, float2 pixel, JfgFrame f, out int kind) {
     kind = 0;
+    // What the picture shows under the water doesn't stop the mirrored ray, at any step: it lies below the mirror. (Skipped only
+    // where the ray first went behind it, the ray then went on far behind an island's face just over it, and never met it:
+    // the water over each island's sunken foot mirrored the sky, a bright band between the island and its reflection.)
+    const float waterY = origin.y - 4.5f;
+    // What the ray went behind over the water without a hit that counts (an island's face, at a slant): the mirror shows that,
+    // in shadow, rather than the sky, unless the ray comes out in front of the picture again further on (a thin thing, a
+    // character or a post, which it passed).
+    float4 occluder = float4(0.0f, 0.0f, 0.0f, 0.0f);
     const int Steps = 28;
     const float Reach = 3000.0f;
     // Each pixel's steps start a little further on than its neighbours' (interleaved gradient noise), so the steps don't
@@ -1003,6 +1017,11 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
         const float t = 3.0f + Reach * s * s;
         const float3 at = jfgWaterProject(origin + R * t, aspect, f);
         if ((at.z <= 1.0f) || any(at.xy < 0.0f) || any(at.xy > 1.0f)) {
+            if (occluder.a > 0.0f) {
+                kind = 1;
+                return occluder;
+            }
+
             if ((at.z > 1.0f) && (at.y < 0.0f) && (i > 0)) {
                 // Where it crossed the top: between the last step (on the picture) and this one.
                 const float3 was = jfgWaterProject(origin + R * before, aspect, f);
@@ -1033,16 +1052,18 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
         }
 
         // The picture's distance comes a few percent off the true one (its near plane): a little leeway in front.
-        const float scene = jfgWaterPicture.Load(int3(min(int2(at.xy * size), last), 0)).a;
-        const bool inFront = (at.z - scene) <= -at.z * 0.01f;
+        const int2 atPx = min(int2(at.xy * size), last);
+        const float scene = jfgWaterPicture.Load(int3(atPx, 0)).a;
+        const bool inFront = ((at.z - scene) <= -at.z * 0.01f) || jfgPictureUnderWater(atPx, size, aspect, waterY, f);
         if (!inFront && wasInFront) {
             float lo = before;
             float hi = t;
             for (int j = 0; j < 5; j++) {
                 const float mid = (lo + hi) * 0.5f;
                 const float3 m = jfgWaterProject(origin + R * mid, aspect, f);
-                const float sceneMid = jfgWaterPicture.Load(int3(clamp(int2(m.xy * size), int2(0, 0), last), 0)).a;
-                if (m.z - sceneMid > -m.z * 0.01f) {
+                const int2 midPx = clamp(int2(m.xy * size), int2(0, 0), last);
+                const float sceneMid = jfgWaterPicture.Load(int3(midPx, 0)).a;
+                if ((m.z - sceneMid > -m.z * 0.01f) && !jfgPictureUnderWater(midPx, size, aspect, waterY, f)) {
                     hi = mid;
                 }
                 else {
@@ -1070,10 +1091,25 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
                 kind = 1;
                 return float4(jfgWaterPicture.SampleLevel(gLinearClampClampSampler, saturate(hit.xy), 0).rgb * lerp(1.0f, 0.18f, behindIt), sure);
             }
+
+            if (occluder.a <= 0.0f) {
+                const float2 edge = saturate(min(hit.xy, 1.0f - hit.xy) * float2(12.0f, 8.0f));
+                occluder = float4(jfgWaterPicture.SampleLevel(gLinearClampClampSampler, saturate(hit.xy), 0).rgb * 0.4f,
+                    edge.x * edge.y * 0.85f * (1.0f - smoothstep(Reach * 0.6f, Reach, hi)));
+            }
+        }
+
+        if (inFront) {
+            occluder = float4(0.0f, 0.0f, 0.0f, 0.0f);
         }
 
         wasInFront = inFront;
         before = t;
+    }
+
+    if (occluder.a > 0.0f) {
+        kind = 1;
+        return occluder;
     }
 
     return float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -1360,7 +1396,12 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         // bank).
         const float t = f.hifi4.x * f.hifi9.z * 0.25f;
         const float broken = jfgWaterNoise(p.xz / 5.0f + t) * 0.45f + jfgWaterNoise(p.xz / 1.9f - t) * 0.35f + jfgWaterNoise(p.xz / 0.7f + t * 2.0f) * 0.2f;
-        const float edge = 1.0f - saturate(depth / (4.0f * f.hifi11.z));
+        // Only over a bed (what's under the water facing up, as the picture's depths show it), never on a steep face: an island's
+        // sunken foot, seen at a slant from afar, is "just under the surface" for a broad strip, which foamed all over, a band of
+        // sunlit froth across the foot of every island that the ray-traced presets (foam where the bed is right below) don't have.
+        const float3 bedFacing = jfgPictureNormal(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), size, aspect, f);
+        const float bedUp = f.viewToWorld[0].y * bedFacing.x + f.viewToWorld[1].y * bedFacing.y + f.viewToWorld[2].y * bedFacing.z;
+        const float edge = (1.0f - saturate(depth / (4.0f * f.hifi11.z))) * smoothstep(0.55f, 0.8f, bedUp);
         const float foam = smoothstep(0.75f - edge * 0.3f, 1.0f - edge * 0.3f, broken) * edge * edge;
         result = lerp(result, foamColor, foam * 0.5f);
     }
