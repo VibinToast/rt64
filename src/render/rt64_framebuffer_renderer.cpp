@@ -4266,9 +4266,11 @@ namespace RT64 {
             frame.skyHorizon = { look[16], look[17], look[18], look[19] };
             frame.skyGround = { look[20], look[21], look[22], look[23] };
             frame.skyGlow = { look[24], look[25], look[26], look[27] };
-            // w: the sky probe holds High Fidelity's sky round this view (drawn in this frame or the one before; a scene with no
-            // sky, indoors, keeps the sky light instead of a stale sky from outside).
-            frame.skyGlow.w = ((hifiSkyProbe != nullptr) && (hifiSkyProbeFrame != 0) && ((jfgFrame - hifiSkyProbeFrame) <= 1U)) ? 1.0f : 0.0f;
+            // w: the sky probe holds High Fidelity's sky round this view: drawn within the last 8 of the renderer's frames (a scene
+            // with no sky, indoors, keeps the sky light instead of a stale sky from outside). Not "this frame or the one before":
+            // the renderer sets up more frames than the sky is drawn in (in-between frames, a picture's several targets), and
+            // the water flashed between the sky's mirror and the sky light many times a second.
+            frame.skyGlow.w = ((hifiSkyProbe != nullptr) && (hifiSkyProbeFrame != 0) && ((jfgFrame - hifiSkyProbeFrame) <= 8U)) ? 1.0f : 0.0f;
         }
         frame.hifi4 = { hifiTime, hifiCoverage, rt64_jfg_hifi_cloud_thickness.load(std::memory_order_relaxed), rt64_jfg_hifi_wind.load(std::memory_order_relaxed) };
         frame.hifi5 = { std::cos(hifiWindDir), std::sin(hifiWindDir), hifiSkyOn ? 1.0f : 0.0f, rt64_jfg_hifi_cloud_shadows.load(std::memory_order_relaxed) };
