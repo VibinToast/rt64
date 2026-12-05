@@ -6,7 +6,7 @@
 // Output is premultiplied (ONE, INV_SRC_ALPHA): embers and the haze add (alpha 0), smoke covers.
 //
 // Parameters (RasterParams): padding.x = aspect, padding.z = tan(half the vertical field of view) as floats,
-// screenScale.xy = near, far.
+// screenScale.xy = near, far, screenOffset.xy = the viewport's depth scale and offset.
 //
 
 #include "shared/rt64_raster_params.h"
@@ -153,7 +153,11 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     const float n = gConstants.screenScale.x;
     const float fr = gConstants.screenScale.y;
     const float zv = -v.z;
-    const float zClip = (((fr + n) * zv - 2.0f * n * fr) / (fr - n) + zv) * 0.5f;
+    // Depth as the scene's draws have it: z / w x the viewport's depth scale + its offset (screenOffset.xy; 511 / 1024 each
+    // in this game, not a half: with a half this was tested against the scene as if it were further off than it is).
+    const float depthScale = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.x : 0.5f;
+    const float depthOffset = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.y : 0.5f;
+    const float zClip = (((fr + n) * zv - 2.0f * n * fr) / (fr - n)) * depthScale + zv * depthOffset;
     oPosition = (all(halfSize > 0.0f)) ? float4(v.x / (aspect * tanHalf), v.y / tanHalf, zClip, zv) : float4(0.0f, 0.0f, -1.0f, 1.0f);
     oColor = color;
     oUV = corner;

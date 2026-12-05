@@ -9,7 +9,7 @@
 // land on whatever is there, and only on what faces up.
 //
 // Parameters (RasterParams): padding.x = aspect, padding.z = tan(half the vertical field of view) as floats,
-// screenScale.xy = near, far.
+// screenScale.xy = near, far, screenOffset.xy = the viewport's depth scale and offset.
 //
 
 #include "shared/rt64_raster_params.h"
@@ -115,7 +115,7 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
             const float3 pDown = f.viewToWorld[3].xyz + (worldRay + (f.viewToWorld[1].xyz * (-8.0f / float(height)) * tanHalf)) * dDown;
             const float3 pSide = f.viewToWorld[3].xyz + (worldRay + (f.viewToWorld[0].xyz * (8.0f / float(height)) * tanHalf)) * dSide;
             const float3 normal = normalize(cross(pSide - p, pDown - p));
-            if ((d < 1200.0f) && (abs(normal.y) > 0.8f)) {
+            if ((d < 1500.0f) && (abs(normal.y) > 0.8f)) {
                 const float3 toCamera = normalize(camera - p);
                 const float3 side = normalize(cross(float3(0.0f, 1.0f, 0.0f), toCamera));
                 const float size = 1.2f + 2.5f * phase;
@@ -134,7 +134,11 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     const float nearZ = gConstants.screenScale.x;
     const float farZ = gConstants.screenScale.y;
     const float zv = -v.z;
-    const float zClip = (((farZ + nearZ) * zv - 2.0f * nearZ * farZ) / (farZ - nearZ) + zv) * 0.5f;
+    // Depth as the scene's draws have it: z / w x the viewport's depth scale + its offset (screenOffset.xy; 511 / 1024 each
+    // in this game, not a half: with a half this was tested against the scene as if it were further off than it is).
+    const float depthScale = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.x : 0.5f;
+    const float depthOffset = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.y : 0.5f;
+    const float zClip = (((farZ + nearZ) * zv - 2.0f * nearZ * farZ) / (farZ - nearZ)) * depthScale + zv * depthOffset;
     oPosition = shown ? float4(v.x / (aspect * tanHalf), v.y / tanHalf, zClip, zv) : float4(0.0f, 0.0f, -1.0f, 1.0f);
     oColor = color;
     oUV = corner;

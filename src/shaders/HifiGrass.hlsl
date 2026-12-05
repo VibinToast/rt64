@@ -4,7 +4,8 @@
 // which corner, and the blade comes from jfgGrass (three float4: root and height; colour and seed; push away from what stands there).
 //
 // Parameters (RasterParams): padding.x = aspect, padding.z = tan(half the vertical field of view) as floats,
-// padding.y = the view's height in pixels (low 16 bits) and samples a pixel (high 16), screenScale.xy = near, far.
+// padding.y = the view's height in pixels (low 16 bits) and samples a pixel (high 16), screenScale.xy = near, far,
+// screenOffset.xy = the viewport's depth scale and offset.
 //
 
 #include "shared/rt64_raster_params.h"
@@ -78,7 +79,11 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
     const float fr = gConstants.screenScale.y;
     // A true clip position: a blade's corner behind the camera must be clipped, or it stretches over the whole screen.
     const float zv = -v.z;
-    const float zClip = (((fr + n) * zv - 2.0f * n * fr) / (fr - n) + zv) * 0.5f;
+    // Depth as the scene's draws have it: z / w x the viewport's depth scale + its offset (screenOffset.xy; 511 / 1024 each
+    // in this game, not a half: with a half this was tested against the scene as if it were further off than it is).
+    const float depthScale = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.x : 0.5f;
+    const float depthOffset = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.y : 0.5f;
+    const float zClip = (((fr + n) * zv - 2.0f * n * fr) / (fr - n)) * depthScale + zv * depthOffset;
     oPosition = float4(v.x / (aspect * tanHalf), v.y / tanHalf, zClip, zv);
     oColor = b.rgb;
     oWorld = world;

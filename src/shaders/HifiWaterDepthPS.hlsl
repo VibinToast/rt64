@@ -4,9 +4,12 @@
 // RasterPS's jfgHifiWater uses it to tell what of the copy is under the water (refraction), and for the water's depth
 // where there is no ray tracing; fire, air and rain read it too.
 //
-// Parameters (RasterParams): screenScale.xy = near, far; padding.x = 1: the farthest of a pixel's samples, not its first
-// (the view from under water: a pixel shared by something near and what is far behind it is fogged as the far thing,
-// or the far thing's part of it, drawn without any fog, stays as a bright outline round the near one).
+// Parameters (RasterParams): screenScale.xy = near, far; screenOffset.xy = the viewport's depth scale and offset (the depth
+// buffer holds z / w x scale + offset; the game's viewport gives 511 / 1024 for both, not a half: taking a half made every
+// distance too near, by 2 % at 100 units, a sixth at 1000 and half at 5000); padding.x = 1: the farthest of a pixel's
+// samples, not its first (the view from under water: a pixel shared by something near and what is far behind it is fogged
+// as the far thing, or the far thing's part of it, drawn without any fog, stays as a bright outline round the near one).
+// Where nothing was drawn (the cleared depth, beyond the far plane with such a viewport) the distance is the far plane's.
 //
 
 #include "shared/rt64_raster_params.h"
@@ -37,6 +40,8 @@ float loadDepth(int2 p, bool farthest) {
 float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     const float n = gConstants.screenScale.x;
     const float f = gConstants.screenScale.y;
-    const float ndcZ = loadDepth(int2(pos.xy), gConstants.padding.x != 0) * 2.0f - 1.0f;
+    const float scale = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.x : 0.5f;
+    const float offset = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.y : 0.5f;
+    const float ndcZ = min((loadDepth(int2(pos.xy), gConstants.padding.x != 0) - offset) / scale, 1.0f);
     return float4(0.0f, 0.0f, 0.0f, (2.0f * n * f) / ((f + n) - ndcZ * (f - n)));
 }

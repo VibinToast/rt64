@@ -14,7 +14,8 @@
 //
 // Written over the scene with alpha left as it was (the copy's alpha is its distance).
 //
-// Parameters (RasterParams): padding.x = the view's aspect (as a float), screenScale = near, far.
+// Parameters (RasterParams): padding.x = the view's aspect (as a float), screenScale = near, far,
+// screenOffset = the viewport's depth scale and offset.
 // JFG_HIFI_WATER_DEBUG=40: the pass's state (red: on, green: starting afresh); 41: how far each pixel's point moved since
 // last frame (red: 1 pixel; green: by its own motion, a character or object; blue: the history was clipped).
 //
@@ -84,10 +85,13 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     // next frame as it's read.
     const float4 motion = jfgMotion[pixel];
     jfgMotion[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    // (Its depth turned into a distance the way the scene's copy turned the depth buffer's: screenScale = near, far.)
+    // (Its depth turned into a distance the way the scene's copy turned the depth buffer's, HifiWaterDepthPS: screenScale =
+    // near, far, screenOffset = the viewport's depth scale and offset.)
     const float nearZ = gConstants.screenScale.x;
     const float farZ = gConstants.screenScale.y;
-    const float motionDistance = (2.0f * nearZ * farZ) / ((farZ + nearZ) - (motion.z * 2.0f - 1.0f) * (farZ - nearZ));
+    const float depthScale = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.x : 0.5f;
+    const float depthOffset = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.y : 0.5f;
+    const float motionDistance = (2.0f * nearZ * farZ) / ((farZ + nearZ) - min((motion.z - depthOffset) / depthScale, 1.0f) * (farZ - nearZ));
     const bool ownMotion = (motion.w > 0.5f) && (abs(motionDistance - now.a) < max(0.02f * now.a, 1.0f));
     if (f.hifi12.y == 40.0f) {
         return float4(f.taa.z, f.taa.w, 0.25f, 1.0f);

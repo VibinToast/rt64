@@ -949,19 +949,10 @@ float jfgWaterOver(float3 p, float3 eye, JfgFrame f) {
 }
 #endif
 
-// The distance along the view of what the scene's picture shows, from its alpha. The alpha is that distance as worked out
-// from the depth buffer taking it to run from the near plane at 0 to the far plane at 1 (HifiWaterDepthPS). The game's viewport
-// lays depth over a little less than that (511 of 1024 each way), which makes the alpha too small, and not by a steady share:
-// 2 % at 100 units, a sixth at 1000, half at 5000, and everything from 3000 units to the far plane at 15000 lies between 2400
-// and 3800. Near the camera nobody sees that. Across level 229's sea, the water in front of an island took the island's
-// sunken side for something standing well over the water and nearer than the water itself (see jfgWaterScreenReflection).
-// JfgFrame.picture has the line between the two; where nothing was drawn, further than anything.
+// The distance along the view of what the scene's picture shows: its alpha (HifiWaterDepthPS), but where nothing was drawn
+// (the far plane's distance there, JfgFrame.picture.x), further than anything.
 float jfgPictureDistance(float alpha, JfgFrame f) {
-    if (f.picture.y <= 0.0f) {
-        return alpha;
-    }
-
-    return (alpha > f.picture.z) ? 1e6f : (1.0f / max(f.picture.x + f.picture.y / max(alpha, 1e-3f), 1e-6f));
+    return ((f.picture.x > 0.0f) && (alpha > f.picture.x)) ? 1e6f : alpha;
 }
 
 // Where a pixel of the scene's picture is, in view space (the camera at 0, looking down -z), from its distance.
@@ -1005,10 +996,11 @@ float jfgPictureWorldY(int2 px, float z, float2 size, float aspect, JfgFrame f) 
 // if the picture's distance there is about the ray's: where it's far nearer, the ray only passed behind something in front of
 // it (a character, a post) and goes on. What the picture shows under the water (an island's sunken foot, the bed) never
 // stops the ray: it lies below the mirror.
-// (All of that needs the picture's true distances. With its alpha as it is, too near by a sixth at 1000 units and by half at
-// 5000, an island's sunken side read as standing over the water and nearer than the water in front of it: the rays from
-// there went "behind" it at once, matched nothing, and mirrored the sky. That was the bright band between every island and
-// its reflection, about as many pixels high for a far island as for a near one, and higher the higher the camera.)
+// (All of that needs the picture's true distances. While HifiWaterDepthPS took the depth buffer to run over the whole range,
+// which the game's viewport doesn't quite, they were too near by a sixth at 1000 units and by half at 5000: an island's
+// sunken side read as standing over the water and nearer than the water in front of it, the rays from there went "behind"
+// it at once, matched nothing, and mirrored the sky. That was the bright band between every island and its reflection,
+// about as many pixels high for a far island as for a near one, and higher the higher the camera.)
 // rgb, and how sure (a): less towards the picture's sides, 0 where the ray meets nothing, so the sky's colour shows there. A
 // ray that leaves by the top (what the near water mirrors is mostly over the picture's top) takes the top rows' colour around
 // where it left, blurred wide (one row's colour drew straight streaks down the water): more of the same trees or walls rather

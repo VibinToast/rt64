@@ -1435,10 +1435,7 @@ namespace RT64 {
                 descCommonSet->setTexture(descCommonSet->jfgWaterPicture, hifiWaterPicture.get(), RenderTextureLayout::SHADER_READ);
             }
 
-            hifiPictureNear = ssaoNear;
             hifiPictureFar = ssaoFar;
-            hifiPictureDepthScale = ssaoDepthScale;
-            hifiPictureDepthOffset = ssaoDepthOffset;
             switchToDepthRead();
             if (colorTarget->multisampling.sampleCount > 1) {
                 worker->commandList->barriers(RenderBarrierStage::COPY, {
@@ -1463,6 +1460,7 @@ namespace RT64 {
             interop::RasterParams waterParams = {};
             waterParams.screenScale.x = ssaoNear;
             waterParams.screenScale.y = ssaoFar;
+            waterParams.screenOffset = { ssaoDepthScale, ssaoDepthOffset }; // the viewport's depth range
             waterParams.padding.x = farthest ? 1U : 0U; // each pixel's farthest sample (HifiWaterDepthPS)
             worker->commandList->setGraphicsPushConstants(0, &waterParams);
             worker->commandList->drawInstanced(3, 1, 0, 0);
@@ -1690,6 +1688,7 @@ namespace RT64 {
             grassParams.padding.y = (std::min(fbStorage->colorTarget->multisampling.sampleCount, 255U) << 16) | std::min(fbStorage->colorTarget->height, 65535U);
             grassParams.screenScale.x = ssaoNear;
             grassParams.screenScale.y = ssaoFar;
+            grassParams.screenOffset = { ssaoDepthScale, ssaoDepthOffset }; // the viewport's depth range
             worker->commandList->setPipeline(pipeline);
             worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
             worker->commandList->setGraphicsPushConstants(0, &grassParams);
@@ -1720,6 +1719,7 @@ namespace RT64 {
             memcpy(&fireParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
             fireParams.screenScale.x = ssaoNear;
             fireParams.screenScale.y = ssaoFar;
+            fireParams.screenOffset = { ssaoDepthScale, ssaoDepthOffset }; // the viewport's depth range
             worker->commandList->setPipeline(hifiFirePipeline);
             worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
             worker->commandList->setGraphicsPushConstants(0, &fireParams);
@@ -1742,6 +1742,7 @@ namespace RT64 {
             memcpy(&sprayParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
             sprayParams.screenScale.x = ssaoNear;
             sprayParams.screenScale.y = ssaoFar;
+            sprayParams.screenOffset = { ssaoDepthScale, ssaoDepthOffset }; // the viewport's depth range
             worker->commandList->setPipeline(hifiSprayPipeline);
             worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
             worker->commandList->setGraphicsPushConstants(0, &sprayParams);
@@ -1818,6 +1819,7 @@ namespace RT64 {
                 memcpy(&taaParams.padding.x, &aspect, sizeof(float));
                 taaParams.screenScale.x = ssaoNear;
                 taaParams.screenScale.y = ssaoFar;
+                taaParams.screenOffset = { ssaoDepthScale, ssaoDepthOffset }; // the viewport's depth range
                 if (hifiTaaMotion != nullptr) {
                     worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiTaaMotion.get(), RenderTextureLayout::GENERAL)); // the scene's writes first
                 }
@@ -1886,6 +1888,7 @@ namespace RT64 {
             memcpy(&rainParams.padding.z, &ssaoTanHalfFovY, sizeof(float));
             rainParams.screenScale.x = ssaoNear;
             rainParams.screenScale.y = ssaoFar;
+            rainParams.screenOffset = { ssaoDepthScale, ssaoDepthOffset }; // the viewport's depth range
             worker->commandList->setPipeline(pipeline);
             worker->commandList->setScissors(RenderRect(0, 0, int32_t(fbStorage->colorTarget->width), int32_t(fbStorage->colorTarget->height)));
             worker->commandList->setGraphicsPushConstants(0, &rainParams);
@@ -4460,15 +4463,8 @@ namespace RT64 {
             jfgFrameData[0].reflect.w = ((jfgReflectPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi12.w = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
-            // The copy's distances (HifiWaterDepthPS) take the depth buffer to run from the near plane at 0 to the far one at 1:
-            // 1 / alpha = (f - depth (f - n)) / (n f). The viewport makes it depth = z / w x scale + offset, so the true
-            // distance has 1 / z = ((f + n) - (depth - offset) / scale x (f - n)) / (2 n f). Both are straight lines in
-            // depth, hence in each other: 1 / z = x + y / alpha.
-            jfgFrameData[0].picture = { 0.0f, 0.0f, 0.0f, 0.0f };
-            if ((hifiPictureNear > 0.0f) && (hifiPictureFar > hifiPictureNear) && (hifiPictureDepthScale > 1e-6f)) {
-                const double n = hifiPictureNear, f = hifiPictureFar, s = hifiPictureDepthScale, t = hifiPictureDepthOffset;
-                jfgFrameData[0].picture = { float((f * (s + t - 1.0) + n * (s - t)) / (2.0 * n * f * s)), float(1.0 / (2.0 * s)), float(f * 0.9), 0.0f };
-            }
+            // Where the copy has nothing drawn its distance is the far plane's (HifiWaterDepthPS): from just short of it.
+            jfgFrameData[0].picture = { (hifiPictureFar > 0.0f) ? (hifiPictureFar * 0.995f) : 0.0f, 0.0f, 0.0f, 0.0f };
             jfgFrameData[0].hifi18.w = hifiAirReady() ? 1.0f : 0.0f; // recordJfgFog fills the grid before this frame draws
 
             // High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): this frame's jitter (Halton 2, 3 over eight frames), and the
