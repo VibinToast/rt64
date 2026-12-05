@@ -128,8 +128,6 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
 
     m1 /= 9.0f;
     const float3 sigma = sqrt(max(m2 / 9.0f - m1 * m1, 0.0f));
-    const float3 boxLo = max(lo, m1 - sigma * 1.25f);
-    const float3 boxHi = min(hi, m1 + sigma * 1.25f);
 
     // Where this pixel's point was in last frame's picture: by the pixel's own middle, as the history holds the result
     // there (going by where the jitter put this frame's sample moved the history a fraction of a pixel every frame, and
@@ -155,7 +153,12 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
         return float4(now.rgb, 1.0f); // it wasn't in the picture
     }
 
-    // The history, kept within what's around the pixel now (clipped towards the mean, so it keeps its hue).
+    // The history, kept within what's around the pixel now (clipped towards the mean, so it keeps its hue): a tighter box the
+    // faster the picture moves, as what was resampled from farther away is softer (turning fast, the blur stayed).
+    const float moved = length((previousUv - (float2(pixel) + 0.5f) / size) * size);
+    const float spread = lerp(1.25f, 0.75f, saturate(moved / 8.0f));
+    const float3 boxLo = max(lo, m1 - sigma * spread);
+    const float3 boxHi = min(hi, m1 + sigma * spread);
     const float3 history = taaToYCoCg(taaSqueeze(taaHistoryAt(previousUv, size)));
     const float3 halfBox = max((boxHi - boxLo) * 0.5f, 1e-5f);
     const float3 boxMiddle = (boxHi + boxLo) * 0.5f;
@@ -163,9 +166,9 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     const float outside = max(abs(offset.x), max(abs(offset.y), abs(offset.z)));
     const float3 clipped = (outside > 1.0f) ? (boxMiddle + (history - boxMiddle) / outside) : history;
 
-    // Moving fast, less of the past: it was drawn from farther away and resampling blurs it.
-    const float moved = length((previousUv - (float2(pixel) + 0.5f) / size) * size);
-    const float amount = saturate(f.taa2.y + moved * 0.025f);
+    // Moving fast, less of the past: it was drawn from farther away and resampling blurs it (0.025 a pixel moved left turning
+    // soft; 0.04 follows sooner).
+    const float amount = saturate(f.taa2.y + moved * 0.04f);
     const float3 current = taaToYCoCg(taaSqueeze(max(now.rgb, 0.0f)));
     const float3 blended = lerp(clipped, current, amount);
     if (f.hifi12.y == 41.0f) {
