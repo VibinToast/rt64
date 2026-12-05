@@ -998,7 +998,11 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
                 for (int k = 0; k < 9; k++) {
                     const float2 tap = float2(saturate(x + (float(k % 3) - 1.0f) * 0.04f), (0.5f + float(k / 3) * 0.03f * size.y) / size.y);
                     const float4 seen = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, tap, 0);
-                    const float thing = 1.0f - smoothstep(9000.0f, 12000.0f, seen.a);
+                    // Nor what they show under the water (looking down on open water the top rows are the sea bed, and the
+                    // far water mirrored it: a pale band along the picture's top, in streaks).
+                    const float3 tapView = jfgPictureViewPos(clamp(int2(tap * size), int2(0, 0), last), size, aspect, f);
+                    const float tapY = f.viewToWorld[0].y * tapView.x + f.viewToWorld[1].y * tapView.y + f.viewToWorld[2].y * tapView.z + f.viewToWorld[3].y;
+                    const float thing = (tapY < origin.y - 4.5f) ? 0.0f : (1.0f - smoothstep(9000.0f, 12000.0f, seen.a));
                     top += seen.rgb * thing;
                     things += thing;
                 }
@@ -1107,22 +1111,29 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 sunLight = sunHue * f.hifi.x * lit;
     const float3 skyLight = pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y;
 
-    // How far the view goes on through the water, bent down into it as it enters, before it meets the bed. A ray tells: the
-    // picture's depth can't, as some river beds write none (level 47's has none at all, and an assumed depth left no colour
-    // by depth and no shallows). The level alone: what swims or stands in the water is where the picture shows it (below),
-    // not where the bent ray meets it, which left a clear patch in a fish's shape beside each fish of level 122's deep pool.
-    // Without ray tracing, the picture's depth where there is any.
+    // How far the view goes on through the water before it meets the bed. What's under the water is the picture's, which shows
+    // what the straight view meets, so the way through the water is to that very spot: as deep as it lies, at the slant the
+    // view has once bent down into the water (over a level bed, just the bent view's way to it). The bent view's own way to
+    // whatever it met stood here first. Seen at a slant it dives far short of what the picture shows at that pixel, so each
+    // sunken block's outline in the water's depth lay well off its outline in the picture, further with depth: over level
+    // 229's sea, hundreds of units deep, pale and dark sheets with hard straight edges lay beside every sunken wall.
+    // With ray tracing a ray along the straight view tells the level's distance, as some river beds write no depth (level
+    // 47's has none at all, and an assumed depth left no colour by depth and no shallows), and the picture's distance what
+    // swims or stands in the water (below). Without, the picture's distance alone.
     const float3 into = refract(-V, up, 0.75f);
     const float MaxAlong = 900.0f;
+    const float Nothing = 12000.0f; // the picture's distance where nothing was drawn is the far plane's
+    const float bentPerStraight = max(V.y, 0.02f) / max(-into.y, 0.3f);
     float along = 24.0f / max(-into.y, 0.3f);
-    bool noBed = false; // the bent ray met nothing at all
+    bool noBed = false; // the ray met nothing at all
+    bool film = false;
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
-        const JfgHit bed = jfgTraceSolidOf(p, into, MaxAlong, true, f);
-        along = (bed.t >= 0.0f) ? bed.t : MaxAlong;
+        const JfgHit bed = jfgTraceSolidOf(p, -V, MaxAlong / bentPerStraight, true, f);
+        along = (bed.t >= 0.0f) ? min(bed.t * bentPerStraight, MaxAlong) : MaxAlong;
         noBed = bed.t < 0.0f;
         // At the water's edge a pixel is shared by the water and the bank it laps against, and the water's point at the
-        // pixel's middle can lie inside the bank: banks are hollow, so the bent ray runs through to whatever is far behind,
+        // pixel's middle can lie inside the bank: banks are hollow, so the ray runs through to whatever is far behind,
         // the bend that follows from that depth reads the picture somewhere else altogether, and the pixel came out the
         // deep colour: a blue line along the water's edge. Told by the picture having something nearer than the water at
         // this very pixel and the level lying right at or over the water's point (from a unit under it: the ray skips
@@ -1132,76 +1143,21 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
             (jfgTraceSolidOf(p - up, up, 13.0f, true, f).t >= 0.0f)) {
             along = 0.0f;
             noBed = false;
+            film = true;
         }
     }
     else
 #endif
     {
-        // Without ray tracing the bent ray goes on through the picture's distances, in steps; the first step behind what the
-        // picture shows is halved back to where it crossed, which counts if the picture's distance there is the ray's (else
-        // it only passed behind something standing in the water, a character or a post: on). The straight view's distance
-        // alone ended at what the straight view meets: under an island's edge, seen at a slant, that is the island's own foot
-        // just under the surface, and the water came out clear there, a band of lit rock under each island that the
-        // ray-traced presets don't have. Where the bent ray leaves the picture first, or passed behind something and never
-        // came out, the straight view's distance as before. (Judged at the step itself, a bank sloping away under the water,
-        // which the steps cross deep, counted as nothing met: hard dark stripes of deep water along it, looking down.)
-        // With nothing behind the water within 1500 units: deep, as over open sea with no bed drawn, where the picture has
-        // the sky. Unless the level draws a bed without any depth (level 47's river; skyGround.w says so), which the
-        // picture's distances can't tell from the sky: there the 36 units or so assumed above, as ever. (That assumed depth
-        // stood everywhere at first. Where the steps below passed behind something nearer on screen and never met a bed, as
-        // over level 229's open sea beyond an island's sunken foot, the water stayed that shallow and showed the picture
-        // under it, the sky: flat patches of the sky's colour with straight edges, laid on the sea.)
+        // With nothing behind the water: deep, as over open sea with no bed drawn, where the picture has the sky. Unless the
+        // level draws a bed without any depth (level 47's river; skyGround.w says so), which the picture's distances can't
+        // tell from the sky: there the 36 units or so assumed above.
         const float behind = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).a;
-        if (behind < zWater + 1500.0f) {
-            along = max(behind - zWater, 0.0f) * dist / zWater;
+        if (behind < Nothing) {
+            along = min(max(behind - zWater, 0.0f) * dist / zWater * bentPerStraight, MaxAlong);
         }
         else if (f.skyGround.w < 0.5f) {
             along = MaxAlong;
-        }
-
-        float stepBefore = 0.0f;
-        bool stepWasInFront = true;
-        bool passedBehind = false;
-        for (int i = 1; i <= 12; i++) {
-            const float s = float(i) / 12.0f;
-            const float t = MaxAlong * s * s;
-            const float3 q = jfgWaterProject(p + into * t, aspect, f);
-            if ((q.z <= 1.0f) || any(q.xy < 0.0f) || any(q.xy > 1.0f)) {
-                break;
-            }
-
-            const float sceneQ = jfgWaterPicture.Load(int3(clamp(int2(q.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
-            const bool stepInFront = q.z < sceneQ;
-            if (!stepInFront && stepWasInFront) {
-                float lo = stepBefore;
-                float hi = t;
-                for (int j = 0; j < 6; j++) {
-                    const float mid = (lo + hi) * 0.5f;
-                    const float3 m = jfgWaterProject(p + into * mid, aspect, f);
-                    const float sceneMid = jfgWaterPicture.Load(int3(clamp(int2(m.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
-                    if (m.z >= sceneMid) {
-                        hi = mid;
-                    }
-                    else {
-                        lo = mid;
-                    }
-                }
-
-                const float3 met = jfgWaterProject(p + into * hi, aspect, f);
-                const float sceneMet = jfgWaterPicture.Load(int3(clamp(int2(met.xy * size), int2(0, 0), int2(size) - 1), 0)).a;
-                if (abs(met.z - sceneMet) < max(15.0f, met.z * 0.05f)) {
-                    along = (lo + hi) * 0.5f;
-                    break;
-                }
-
-                passedBehind = true;
-            }
-
-            stepWasInFront = stepInFront;
-            stepBefore = t;
-            if ((i == 12) && !passedBehind) {
-                along = MaxAlong; // in front of the picture all the way: deep
-            }
         }
     }
 
@@ -1224,16 +1180,16 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         }
     }
 
-    // The ray went on bent into the water; the picture shows what the straight view meets. Where that is nearer (a fish over
-    // a deep bed, a wall), the way through the water ends there: by the bed's distance, level 122's fish, 500 units over
+    // The ray tells the level's distance; the picture shows what the straight view meets. Where that is nearer (a fish over
+    // a deep bed), the way through the water ends there: by the bed's distance, level 122's fish, 500 units over
     // their pool's bed, were taken by the water altogether while their fins, drawn after it, lay on a blue sheet. (That one
     // pixel's own distance, not a blend with its neighbours': next to something standing in front of the water a blend
     // comes out too near, and its outline would stay clear of the water's colour.)
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
         const float seen = jfgWaterPicture.Load(int3(clamp(int2(underUV * size), int2(0, 0), int2(size) - 1), 0)).a;
-        if (seen > zWater) {
-            along = min(along, (seen - zWater) * dist / zWater);
+        if ((seen > zWater) && (seen < Nothing) && !film) {
+            along = min(along, (seen - zWater) * dist / zWater * bentPerStraight);
         }
     }
 #endif
@@ -1254,7 +1210,7 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // and where a pixel covers more than a line's width.
     if (f.hifi11.w > 0.0f) {
         const float t = f.hifi4.x * f.hifi9.z;
-        const float2 c = (p + into * along).xz;
+        const float2 c = (p - V * (along / bentPerStraight)).xz; // the spot the picture shows
         const float r1 = 1.0f - abs(jfgWaterNoise(c / 31.0f + float2(t * 0.11f, t * 0.07f)) * 2.0f - 1.0f);
         const float r2 = 1.0f - abs(jfgWaterNoise(c / 23.0f - float2(t * 0.09f, -t * 0.12f)) * 2.0f - 1.0f);
         const float lines = pow(min(r1, r2), 5.0f) * (1.0f - smoothstep(3.0f, 10.0f, footprint));
@@ -1264,13 +1220,19 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // Colour by depth: Beer-Lambert over the way through the water, what the deep colour lacks is taken most; the water's own
     // colour takes over as the view goes in.
     const float3 absorb = (1.2f - f.hifi10.rgb) * 0.45f / max(f.hifi9.w, 1.0f);
-    const float3 through = exp(-absorb * along);
+    // Nothing shows through from as deep as the way through the water is followed, or beyond: over open sea with no bed the
+    // picture under the water is the sky's, which showed through the far water (a third of it, in clear water) and gave its
+    // brightness to the deep colour below: a pale sheet over the far sea, ending in a hard line where the bed begins.
+    const float gone = smoothstep(0.75f, 1.0f, along / MaxAlong);
+    const float3 through = exp(-absorb * along) * (1.0f - gone);
     // Darker where the swell's troughs are, so the ripples show even over deep water where there's nothing to bend.
     const float swell = lerp(0.7f, 1.3f, saturate(waves.x / 3.4f));
     // The deep colour is the light the water scatters: the sky's and the sun's, and at least as bright as the bed the level
     // lights itself (the picture under it). By the sky alone, at a low sun (level 229's sunset) it went nearly black, and every
     // drop-off beside a walkway read as a hole cut in the water with hard straight edges.
-    const float3 deepLight = max(skyLight + sunLight * saturate(f.sunDir.y) * 0.35f, (dot(below, float3(0.2126f, 0.7152f, 0.0722f)) * 0.9f).xxx);
+    // Where nothing shows through there is no bed to go by: about what the level's own light leaves on a plain bed.
+    const float bedLight = lerp(dot(below, float3(0.2126f, 0.7152f, 0.0722f)), 0.3f * pow(levelAmbient, 2.2f) * max(f.hifi.z, 0.0f), gone);
+    const float3 deepLight = max(skyLight + sunLight * saturate(f.sunDir.y) * 0.35f, (bedLight * 0.9f).xxx);
     const float3 deep = lerp(f.hifi10.rgb * deepLight * 0.8f * swell, tint * 0.35f, f.hifi10.w);
     float3 body = below * through + deep * (1.0f - through);
     // The ripples' own light and shade, faintly: their sides towards the sun let more of it in. Without it a calm surface over
