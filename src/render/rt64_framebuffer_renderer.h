@@ -197,6 +197,11 @@ namespace RT64 {
         // High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): its result kept for the next frame (t86), this frame's jitter
         // (pixels), and the camera of the frame before.
         std::unique_ptr<RenderTexture> hifiTaaHistory;
+        static const uint32_t HifiSkyProbeWidth = 256, HifiSkyProbeHeight = 128; // JFG PORT: the sky probe, longitude by latitude
+        std::unique_ptr<RenderTexture> hifiSkyProbe; // JFG PORT: High Fidelity's sky all round (HifiSkyPS probe mode, the water's mirror)
+        std::unique_ptr<RenderTextureView> hifiSkyProbeView;
+        std::unique_ptr<RenderFramebuffer> hifiSkyProbeFramebuffer;
+        uint32_t hifiSkyProbeFrame = 0; // jfgFrame it was last drawn in (0: never)
         std::unique_ptr<RenderTexture> hifiTaaMotion; // how far moving things' pixels moved (u88: RasterPS writes, HifiTaa.hlsl reads and clears)
         float hifiTaaAspect = 0.0f; // the main picture's aspect, for RasterMotion (JfgFrame.taa2.z)
         uint32_t hifiTaaWidth = 0;

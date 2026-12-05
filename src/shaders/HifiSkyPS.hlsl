@@ -104,7 +104,15 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float tanHalf = asfloat(gConstants.padding.z);
     const float2 ndc = float2((pos.x / gConstants.screenScale.x) * 2.0f - 1.0f, 1.0f - (pos.y / gConstants.screenScale.y) * 2.0f);
     const float3 viewDir = float3(ndc.x * aspect * tanHalf, ndc.y * tanHalf, -1.0f);
-    const float3 dir = normalize(f.viewToWorld[0].xyz * viewDir.x + f.viewToWorld[1].xyz * viewDir.y + f.viewToWorld[2].xyz * viewDir.z);
+    // padding.y 1: the probe, the whole sky round the camera (longitude across, latitude down: jfgSkyProbeAt in RasterPS), for
+    // the water's mirror; without the sun's disc (the water has its own glints of it).
+    const bool probe = gConstants.padding.y == 1u;
+    float3 dir = normalize(f.viewToWorld[0].xyz * viewDir.x + f.viewToWorld[1].xyz * viewDir.y + f.viewToWorld[2].xyz * viewDir.z);
+    if (probe) {
+        const float lon = (pos.x / gConstants.screenScale.x) * 6.2831853f - 3.1415927f;
+        const float lat = (0.5f - pos.y / gConstants.screenScale.y) * 3.1415927f;
+        dir = float3(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
+    }
     const float3 sun = f.sunDir.xyz;
     const float3 camera = f.camera.xyz;
     const float c = dot(dir, sun);
@@ -128,7 +136,7 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
 
     // The sun's disc, darker towards its limb, and not through the ground's haze.
     const float SunEdge = 0.99985f;
-    if ((c > SunEdge) && (dir.y > 0.0f)) {
+    if ((c > SunEdge) && (dir.y > 0.0f) && !probe) {
         const float r = saturate((1.0f - c) / (1.0f - SunEdge));
         const float limb = 1.0f - 0.6f * (1.0f - sqrt(1.0f - r));
         color += float3(1.0f, 0.93f, 0.82f) * 45.0f * f.hifi7.z * limb * saturate(sun.y * 6.0f);

@@ -638,6 +638,21 @@ namespace RT64 {
         descCommonSet->setBuffer(descCommonSet->jfgObjects, jfgObjectsBuffer.get(), sizeof(interop::JfgObjectLight) * jfgObjects.size(), RenderBufferStructuredView(sizeof(interop::JfgObjectLight)));
         descCommonSet->setBuffer(descCommonSet->jfgGrass, hifiGrassBuffer.get(), sizeof(hlslpp::float4) * hifiGrassData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
         descCommonSet->setBuffer(descCommonSet->jfgRipples, jfgRippleBuffer.get(), sizeof(hlslpp::float4) * jfgRippleData.size(), RenderBufferStructuredView(sizeof(hlslpp::float4)));
+        // JFG PORT: High Fidelity's sky probe (HifiSkyPS's probe mode, the water's mirror): made, and bound, before anything reads it.
+        if ((hifiSkyProbe == nullptr) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0)) {
+            const RenderFormat probeFormat = RasterShaderUber::BloomBufferFormat;
+            RenderClearValue probeClear = RenderClearValue::Color(RenderColor(), probeFormat);
+            hifiSkyProbe = worker->device->createTexture(RenderTextureDesc::ColorTarget(HifiSkyProbeWidth, HifiSkyProbeHeight, probeFormat, RenderMultisampling(), &probeClear));
+            if (hifiSkyProbe != nullptr) {
+                hifiSkyProbe->setName("JFG Sky Probe");
+                hifiSkyProbeView = hifiSkyProbe->createTextureView(RenderTextureViewDesc::Texture2D(probeFormat));
+                const RenderTexture *probeTexture = hifiSkyProbe.get();
+                hifiSkyProbeFramebuffer = worker->device->createFramebuffer(RenderFramebufferDesc(&probeTexture, 1));
+                worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiSkyProbe.get(), RenderTextureLayout::SHADER_READ));
+                descCommonSet->setTexture(descCommonSet->jfgSkyProbe, hifiSkyProbe.get(), RenderTextureLayout::SHADER_READ, hifiSkyProbeView.get());
+            }
+        }
+
         if ((hifiAirBuffer == nullptr) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (shaderLibrary->jfgFogPlain.pipeline != nullptr)) {
             hifiAirBuffer = worker->device->createBuffer(RenderBufferDesc::DefaultBuffer(uint64_t(sizeof(hlslpp::float4)) * HifiAirWidth * HifiAirHeight * HifiAirDepth,
                 RenderBufferFlag::STORAGE | RenderBufferFlag::UNORDERED_ACCESS));
@@ -1513,6 +1528,22 @@ namespace RT64 {
             skyParams.screenScale.y = float(buffers->height);
             worker->commandList->setGraphicsPushConstants(0, &skyParams);
             worker->commandList->drawInstanced(3, 1, 0, 0);
+
+            // The same sky all round the camera into the probe, for the water's mirror (padding.y 1).
+            if (hifiSkyProbeFramebuffer != nullptr) {
+                worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiSkyProbe.get(), RenderTextureLayout::COLOR_WRITE));
+                worker->commandList->setFramebuffer(hifiSkyProbeFramebuffer.get());
+                worker->commandList->setViewports(RenderViewport(0.0f, 0.0f, float(HifiSkyProbeWidth), float(HifiSkyProbeHeight)));
+                worker->commandList->setScissors(RenderRect(0, 0, int32_t(HifiSkyProbeWidth), int32_t(HifiSkyProbeHeight)));
+                interop::RasterParams probeParams = skyParams;
+                probeParams.padding.y = 1U;
+                probeParams.screenScale.x = float(HifiSkyProbeWidth);
+                probeParams.screenScale.y = float(HifiSkyProbeHeight);
+                worker->commandList->setGraphicsPushConstants(0, &probeParams);
+                worker->commandList->drawInstanced(3, 1, 0, 0);
+                worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiSkyProbe.get(), RenderTextureLayout::SHADER_READ));
+                hifiSkyProbeFrame = jfgFrame;
+            }
 
             worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
                 RenderTextureBarrier(buffers->texture[0].get(), RenderTextureLayout::SHADER_READ),
@@ -4235,6 +4266,9 @@ namespace RT64 {
             frame.skyHorizon = { look[16], look[17], look[18], look[19] };
             frame.skyGround = { look[20], look[21], look[22], look[23] };
             frame.skyGlow = { look[24], look[25], look[26], look[27] };
+            // w: the sky probe holds High Fidelity's sky round this view (drawn in this frame or the one before; a scene with no
+            // sky, indoors, keeps the sky light instead of a stale sky from outside).
+            frame.skyGlow.w = ((hifiSkyProbe != nullptr) && (hifiSkyProbeFrame != 0) && ((jfgFrame - hifiSkyProbeFrame) <= 1U)) ? 1.0f : 0.0f;
         }
         frame.hifi4 = { hifiTime, hifiCoverage, rt64_jfg_hifi_cloud_thickness.load(std::memory_order_relaxed), rt64_jfg_hifi_wind.load(std::memory_order_relaxed) };
         frame.hifi5 = { std::cos(hifiWindDir), std::sin(hifiWindDir), hifiSkyOn ? 1.0f : 0.0f, rt64_jfg_hifi_cloud_shadows.load(std::memory_order_relaxed) };

@@ -68,6 +68,7 @@ float jfgMapLod(float2 duvdx, float2 duvdy, GPUTile base, uint index, RDPTile rd
 
 // JFG PORT: the scene under High Fidelity's water, each pixel's distance in alpha (FramebufferRenderer submitHifiWaterPicture).
 Texture2D<float4> jfgWaterPicture : register(t82, space0);
+Texture2D<float4> jfgSkyProbe : register(t89, space0); // JFG PORT: High Fidelity's sky as drawn, all round (skyGlow.w = 1 when it holds this view's)
 StructuredBuffer<float4> jfgFog : register(t83, space0); // JFG PORT: High Fidelity's air (JfgAir.hlsli)
 StructuredBuffer<float4> jfgRipples : register(t85, space0); // JFG PORT: what disturbed High Fidelity's water lately (rt64_jfg_light.h)
 
@@ -870,7 +871,24 @@ float2 jfgWaterRings(float3 p, float footprint, JfgFrame f, out float splash, ou
 
 // The sky a mirror shows where its ray gets out (linear light): paler towards the horizon, and the clouds the sky has
 // over that way, from the same weather the sky pass draws them from.
+// High Fidelity's sky as the sky pass drew it, in a direction: the probe it draws each frame round the camera (longitude
+// across, latitude down; HifiSkyPS's probe mode).
+float3 jfgSkyProbeAt(float3 dir) {
+    const float2 uv = float2(atan2(dir.x, dir.z) / 6.2831853f + 0.5f, 0.5f - asin(clamp(dir.y, -1.0f, 1.0f)) / 3.1415927f);
+    return jfgSkyProbe.SampleLevel(gLinearWrapClampSampler, uv, 0).rgb;
+}
+
+// What the water mirrors of the sky. With the sky pass's probe, the sky as drawn: its colours, its clouds and the glow round the
+// sun at their own brightness, so a sunset lights the water as it lights the sky. (Made from the sky light, a level's lighting
+// figure that dims with the sun, the water stayed a dark brown under a bright orange sunset.) Without it (the game's own sky
+// kept, or a scene with no sky drawn last frame), from the sky light as before.
 float3 jfgWaterSky(float3 p, float3 dir, float3 skyLight, float3 sunLight, JfgFrame f) {
+    if (f.skyGlow.w > 0.5f) {
+        // A little over half as bright: the reflections' strength was set against the sky light, and at full brightness a clear
+        // day's sky washed out the shallows the water should let one see.
+        return jfgSkyProbeAt(normalize(float3(dir.x, max(dir.y, 0.01f), dir.z))) * 0.55f;
+    }
+
     float3 sky = skyLight * lerp(1.1f, 0.5f, saturate(dir.y * 1.6f));
     // The painted sky (the Sky tab): its own gradient and sun glow, at the sky light's brightness.
     if ((f.hifi5.z > 0.5f) && (f.skyAir.w > 0.0f)) {
@@ -1223,7 +1241,9 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // Nothing shows through from as deep as the way through the water is followed, or beyond: over open sea with no bed the
     // picture under the water is the sky's, which showed through the far water (a third of it, in clear water) and gave its
     // brightness to the deep colour below: a pale sheet over the far sea, ending in a hard line where the bed begins.
-    const float gone = smoothstep(0.75f, 1.0f, along / MaxAlong);
+    // ... and far off (from 2000 units, gone by 3500) the bed doesn't show through at all: at that slant the water is its colour
+    // and its mirror, and the bed mesh's own dark rim where it ends stayed as a thin line across the far sea.
+    const float gone = max(smoothstep(0.75f, 1.0f, along / MaxAlong), smoothstep(2000.0f, 3500.0f, dist));
     const float3 through = exp(-absorb * along) * (1.0f - gone);
     // Darker where the swell's troughs are, so the ripples show even over deep water where there's nothing to bend.
     const float swell = lerp(0.7f, 1.3f, saturate(waves.x / 3.4f));
