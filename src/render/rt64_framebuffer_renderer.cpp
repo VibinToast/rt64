@@ -954,6 +954,7 @@ namespace RT64 {
         int32_t sceneTop = INT32_MAX, sceneBottom = INT32_MIN; // vertical extent of the scene's depth-writing draws
         // The projection of the last perspective draw that wrote depth (the ambient occlusion pass rebuilds positions with it).
         float ssaoTanHalfFovY = 0.0f, ssaoNear = 0.0f, ssaoFar = 0.0f;
+        float ssaoDepthScale = 0.5f, ssaoDepthOffset = 0.5f; // JFG PORT: ... and its viewport's depth range (the scene's copy)
         if (ssaoOn || bloomOn || sidesWide || fogWanted || vignetteWanted || hifiWanted) {
             uint32_t depthWrites = 0;
             uint32_t fogBlendWrites = 0; // depth-writing draws whose blender mixes in the fog colour (the game's own fog)
@@ -983,6 +984,8 @@ namespace RT64 {
                         ssaoTanHalfFovY = drawCall.triangles.jfgTanHalfFovY;
                         ssaoNear = drawCall.triangles.jfgNear;
                         ssaoFar = drawCall.triangles.jfgFar;
+                        ssaoDepthScale = drawCall.triangles.jfgDepthScale;
+                        ssaoDepthOffset = drawCall.triangles.jfgDepthOffset;
                     }
                 }
                 else if (!otherMode.zCmp() && (depthWrites >= SsaoMinDepthWrites)) {
@@ -1432,6 +1435,10 @@ namespace RT64 {
                 descCommonSet->setTexture(descCommonSet->jfgWaterPicture, hifiWaterPicture.get(), RenderTextureLayout::SHADER_READ);
             }
 
+            hifiPictureNear = ssaoNear;
+            hifiPictureFar = ssaoFar;
+            hifiPictureDepthScale = ssaoDepthScale;
+            hifiPictureDepthOffset = ssaoDepthOffset;
             switchToDepthRead();
             if (colorTarget->multisampling.sampleCount > 1) {
                 worker->commandList->barriers(RenderBarrierStage::COPY, {
@@ -3710,6 +3717,14 @@ namespace RT64 {
                 }
             }
 
+            // JFG PORT: ... and how the viewport lays depth over that range: depth = z / w x scale + offset. The game's is 511 of
+            // 1024 for both, a little short of the whole range, which matters to whatever turns depth back into distance.
+            float projDepthScale = 0.5f, projDepthOffset = 0.5f;
+            if (proj.usesViewport() && (proj.transformsIndex < drawData.rspViewports.size()) && (drawData.rspViewports[proj.transformsIndex].scale.z > 1e-6f)) {
+                projDepthScale = drawData.rspViewports[proj.transformsIndex].scale.z;
+                projDepthOffset = drawData.rspViewports[proj.transformsIndex].translate.z;
+            }
+
             float projInvRatioScale = 1.0f / aspectRatioScale;
             const int16_t *viewportClipRatios = &drawData.viewportClipRatios[proj.transformsIndex * 4];
             const uint16_t viewportOrigin = drawData.viewportOrigins[proj.transformsIndex];
@@ -3877,6 +3892,8 @@ namespace RT64 {
                         triangles.jfgTanHalfFovY = projTanHalfFovY;
                         triangles.jfgNear = projNear;
                         triangles.jfgFar = projFar;
+                        triangles.jfgDepthScale = projDepthScale;
+                        triangles.jfgDepthOffset = projDepthOffset;
                         triangles.jfgLevel = call.callDesc.jfgLevel; // JFG PORT
                         if (call.callDesc.jfgLevel && (proj.type == Projection::Type::Perspective)) {
                             jfgViewTransforms = proj.transformsIndex; // JFG PORT: the level's camera (endFramebuffers)
@@ -4443,6 +4460,15 @@ namespace RT64 {
             jfgFrameData[0].reflect.w = ((jfgReflectPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi12.w = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
+            // The copy's distances (HifiWaterDepthPS) take the depth buffer to run from the near plane at 0 to the far one at 1:
+            // 1 / alpha = (f - depth (f - n)) / (n f). The viewport makes it depth = z / w x scale + offset, so the true
+            // distance has 1 / z = ((f + n) - (depth - offset) / scale x (f - n)) / (2 n f). Both are straight lines in
+            // depth, hence in each other: 1 / z = x + y / alpha.
+            jfgFrameData[0].picture = { 0.0f, 0.0f, 0.0f, 0.0f };
+            if ((hifiPictureNear > 0.0f) && (hifiPictureFar > hifiPictureNear) && (hifiPictureDepthScale > 1e-6f)) {
+                const double n = hifiPictureNear, f = hifiPictureFar, s = hifiPictureDepthScale, t = hifiPictureDepthOffset;
+                jfgFrameData[0].picture = { float((f * (s + t - 1.0) + n * (s - t)) / (2.0 * n * f * s)), float(1.0 / (2.0 * s)), float(f * 0.9), 0.0f };
+            }
             jfgFrameData[0].hifi18.w = hifiAirReady() ? 1.0f : 0.0f; // recordJfgFog fills the grid before this frame draws
 
             // High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): this frame's jitter (Halton 2, 3 over eight frames), and the

@@ -116,6 +116,10 @@ namespace interop {
         float4 skyGround;   // rgb = the colour below the horizon, w = the level draws ground without any depth (1; a river's bed:
                             // RasterPS jfgHifiWater without ray tracing)
         float4 skyGlow;     // rgb = the sun glow's colour x its strength, w = unused
+        float4 picture;     // the scene's copy (jfgWaterPicture): its alpha is each pixel's distance worked out as if the depth
+                            // buffer ran over the whole range, which the game's viewport doesn't quite (RasterPS
+                            // jfgPictureDistance): 1 / the true distance = x + y / alpha; z = the alpha from which nothing was
+                            // drawn there (the far plane's). y = 0: not known, the alpha as it is
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

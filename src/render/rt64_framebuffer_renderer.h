@@ -219,6 +219,8 @@ namespace RT64 {
         std::unique_ptr<RenderFramebuffer> hifiWaterFramebuffer;
         std::vector<std::unique_ptr<RenderFramebuffer>> hifiWaterFramebufferRetired;
         uint32_t hifiWaterWidth = 0, hifiWaterHeight = 0;
+        // The projection and the viewport's depth range the scene's copy got its distances from (JfgFrame.picture).
+        float hifiPictureNear = 0.0f, hifiPictureFar = 0.0f, hifiPictureDepthScale = 0.5f, hifiPictureDepthOffset = 0.5f;
         std::unique_ptr<RenderBuffer> jfgBottomBuffer, jfgBottomScratch, jfgTopBuffer, jfgTopScratch, jfgInstancesBuffer;
         uint64_t jfgBottomCapacity = 0, jfgBottomScratchCapacity = 0, jfgTopCapacity = 0, jfgTopScratchCapacity = 0;
         std::unique_ptr<RenderAccelerationStructure> jfgBottomAS, jfgTopAS;

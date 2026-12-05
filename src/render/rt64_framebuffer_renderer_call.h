@@ -47,6 +47,10 @@ namespace RT64 {
                 float jfgTanHalfFovY;
                 float jfgNear;
                 float jfgFar;
+                // ... and how its viewport lays depth over that range: depth = z / w x scale + offset (the scene's copy turns
+                // the depth buffer into distances with these).
+                float jfgDepthScale;
+                float jfgDepthOffset;
                 bool jfgLevel; // JFG PORT: the level's own geometry (DrawCall::jfgLevel): gets the per-pixel level lighting
                 bool jfgSky; // JFG PORT: the game's sky dome, replaced by High Fidelity's sky
                 bool jfgUnlit; // JFG PORT: a solid 3D draw outside the level through the level's camera (RASTER_JFG_UNLIT)
