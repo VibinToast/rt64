@@ -1107,6 +1107,34 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
         before = t;
     }
 
+    // Nothing met. Right under something that stands out of the water (an island, a block, a wall), the mirror image is that
+    // thing flipped about its waterline, which a flat mirror shows and the steps can miss: up the picture from this pixel to
+    // where it first shows something over the water and behind this point, and the picture as far again above that line.
+    // (The steps left a band of sky between every island and its reflection, wherever ray tracing is off.)
+    {
+        const int2 px = clamp(int2(pixel), int2(0, 0), last);
+        const float here = jfgWaterProject(origin, aspect, f).z;
+        const int stride = max(int(size.y / 540.0f), 1);
+        for (int k = 1; k <= 40; k++) {
+            const int y = px.y - k * stride;
+            if (y < 0) {
+                break;
+            }
+
+            const float4 above = jfgWaterPicture.Load(int3(px.x, y, 0));
+            if ((above.a < 12000.0f) && (above.a > here) && !jfgPictureUnderWater(int2(px.x, y), size, aspect, waterY, f)) {
+                const int mirrored = y - (px.y - y);
+                if (mirrored >= 0) {
+                    kind = 1;
+                    const float near = 1.0f - float(k) / 40.0f; // fading out as the line lies further up
+                    return float4(jfgWaterPicture.Load(int3(px.x, mirrored, 0)).rgb * 0.8f, 0.85f * saturate(near * 3.0f));
+                }
+
+                break;
+            }
+        }
+    }
+
     if (occluder.a > 0.0f) {
         kind = 1;
         return occluder;
