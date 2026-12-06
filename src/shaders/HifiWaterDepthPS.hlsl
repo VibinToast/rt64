@@ -9,10 +9,13 @@
 // distance too near, by 2 % at 100 units, a sixth at 1000 and half at 5000); padding.x = 1: the farthest of a pixel's
 // samples, not its first (the view from under water: a pixel shared by something near and what is far behind it is fogged
 // as the far thing, or the far thing's part of it, drawn without any fog, stays as a bright outline round the near one).
-// Where nothing was drawn (the cleared depth, beyond the far plane with such a viewport) the distance is the far plane's.
+// Where nothing was drawn (the depth still as it was cleared: the sky) the distance is JFG_PICTURE_NOTHING, further than
+// anything, whatever the far plane: near and far here come from the game's projection matrix, and the far plane comes out
+// up to 1 % different from frame to frame while the camera moves, too unsteady to tell the sky by.
 //
 
 #include "shared/rt64_raster_params.h"
+#include "shared/rt64_jfg_light.h"
 
 [[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
 
@@ -42,6 +45,11 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     const float f = gConstants.screenScale.y;
     const float scale = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.x : 0.5f;
     const float offset = (gConstants.screenOffset.x > 1e-6f) ? gConstants.screenOffset.y : 0.5f;
-    const float ndcZ = min((loadDepth(int2(pos.xy), gConstants.padding.x != 0) - offset) / scale, 1.0f);
+    const float depth = loadDepth(int2(pos.xy), gConstants.padding.x != 0);
+    if (depth >= 0.99999f) {
+        return float4(0.0f, 0.0f, 0.0f, JFG_PICTURE_NOTHING);
+    }
+
+    const float ndcZ = min((depth - offset) / scale, 1.0f);
     return float4(0.0f, 0.0f, 0.0f, (2.0f * n * f) / ((f + n) - ndcZ * (f - n)));
 }

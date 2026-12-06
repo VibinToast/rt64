@@ -219,8 +219,6 @@ namespace RT64 {
         std::unique_ptr<RenderFramebuffer> hifiWaterFramebuffer;
         std::vector<std::unique_ptr<RenderFramebuffer>> hifiWaterFramebufferRetired;
         uint32_t hifiWaterWidth = 0, hifiWaterHeight = 0;
-        // The far plane the scene's copy got its distances with (JfgFrame.picture).
-        float hifiPictureFar = 0.0f;
         std::unique_ptr<RenderBuffer> jfgBottomBuffer, jfgBottomScratch, jfgTopBuffer, jfgTopScratch, jfgInstancesBuffer;
         uint64_t jfgBottomCapacity = 0, jfgBottomScratchCapacity = 0, jfgTopCapacity = 0, jfgTopScratchCapacity = 0;
         std::unique_ptr<RenderAccelerationStructure> jfgBottomAS, jfgTopAS;

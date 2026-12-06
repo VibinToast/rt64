@@ -36,6 +36,10 @@ namespace interop {
     // element of a structured buffer, as JfgFrame is, can't be over 2048 bytes.
 #define JFG_RIPPLES 64
 
+    // JFG PORT: the distance the scene's copy (jfgWaterPicture, its alpha: HifiWaterDepthPS) holds where nothing was drawn
+    // (the sky): further than any far plane, and a number a 16-bit float holds exactly.
+#define JFG_PICTURE_NOTHING 60000.0f
+
     // JFG PORT: what the lighting needs once per frame (FramebufferRenderer::setJfgLights, binding 70).
     struct JfgFrame {
         float4 camera;      // xyz = the camera's position (world), placed on in-between frames as the lights are
@@ -116,8 +120,6 @@ namespace interop {
         float4 skyGround;   // rgb = the colour below the horizon, w = the level draws ground without any depth (1; a river's bed:
                             // RasterPS jfgHifiWater without ray tracing)
         float4 skyGlow;     // rgb = the sun glow's colour x its strength, w = unused
-        float4 picture;     // the scene's copy (jfgWaterPicture): x = the alpha (distance) from which nothing was drawn there
-                            // (just short of the far plane's; 0 = not known), RasterPS jfgPictureDistance
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

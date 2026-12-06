@@ -5,8 +5,8 @@
 // t86), so edges, thin blades, rain and sparkles settle into what they cover on average instead of flickering.
 //
 // - Where the point was: its distance (the scene's copy taken right before this pass, t82: alpha) puts it in the world
-//   with this frame's camera, and last frame's camera (JfgFrame.taaPrev) puts it in last frame's picture. The sky (at the
-//   far plane) goes by its direction alone. Things that move by themselves aren't followed (no motion vectors yet): the
+//   with this frame's camera, and last frame's camera (JfgFrame.taaPrev) puts it in last frame's picture. The sky (further
+//   than anything) goes by its direction alone. Things that move by themselves aren't followed (no motion vectors yet): the
 //   clipping below keeps them from leaving trails.
 // - What it may have looked like: the history is clipped to the colours around the pixel now (their mean and spread),
 //   so what was there before and isn't now (a character that moved, a door that opened) can't stay.
@@ -141,7 +141,7 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     const float2 middle = float2(pixel) + 0.5f;
     const float2 ndc = float2(middle.x / size.x * 2.0f - 1.0f, 1.0f - middle.y / size.y * 2.0f);
     const float3 viewRay = float3(ndc.x * aspect * tanHalf, ndc.y * tanHalf, -1.0f);
-    // (The sky lies at the far plane: far enough that the camera's own movement hardly shifts it.)
+    // (The sky lies further than anything, JFG_PICTURE_NOTHING: far enough that the camera's own movement hardly shifts it.)
     const float3 view = viewRay * now.a;
     const float3 world = f.viewToWorld[0].xyz * view.x + f.viewToWorld[1].xyz * view.y + f.viewToWorld[2].xyz * view.z + f.viewToWorld[3].xyz;
     const float3 previousView = f.taaPrev[0].xyz * world.x + f.taaPrev[1].xyz * world.y + f.taaPrev[2].xyz * world.z + f.taaPrev[3].xyz;

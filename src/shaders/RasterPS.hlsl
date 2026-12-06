@@ -950,14 +950,17 @@ float jfgWaterOver(float3 p, float3 eye, JfgFrame f) {
 #endif
 
 // The distance along the view of what the scene's picture shows: its alpha (HifiWaterDepthPS), but where nothing was drawn
-// (the far plane's distance there, JfgFrame.picture.x), further than anything.
-float jfgPictureDistance(float alpha, JfgFrame f) {
-    return ((f.picture.x > 0.0f) && (alpha > f.picture.x)) ? 1e6f : alpha;
+// (JFG_PICTURE_NOTHING there, or most of the way to it where a blend of neighbours took some in), further than anything.
+// (Told by the far plane's distance for a while, which the picture had there: that distance is worked out from the game's
+// projection each frame and comes out up to 1 % different from one frame to the next while the camera moves, so on some
+// frames the sky counted as a thing 15000 units off, and all the open water mirrored it: the water flickered.)
+float jfgPictureDistance(float alpha) {
+    return (alpha > JFG_PICTURE_NOTHING * 0.8f) ? 1e6f : alpha;
 }
 
 // Where a pixel of the scene's picture is, in view space (the camera at 0, looking down -z), from its distance.
 float3 jfgPictureViewPos(int2 px, float2 size, float aspect, JfgFrame f) {
-    const float z = jfgPictureDistance(jfgWaterPicture.Load(int3(px, 0)).a, f);
+    const float z = jfgPictureDistance(jfgWaterPicture.Load(int3(px, 0)).a);
     const float2 ndc = float2((float(px.x) + 0.5f) / size.x * 2.0f - 1.0f, 1.0f - (float(px.y) + 0.5f) / size.y * 2.0f);
     return float3(ndc.x * z * aspect * f.reflect.z, ndc.y * z * f.reflect.z, -z);
 }
@@ -1071,7 +1074,7 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
         const float u = uMax * s * (0.35f + 0.65f * s);
         const float z = 1.0f / lerp(k0, k1, u);
         const int2 atPx = clamp(int2((uv0 + across * u) * size), int2(0, 0), last);
-        const float scene = jfgPictureDistance(jfgWaterPicture.Load(int3(atPx, 0)).a, f);
+        const float scene = jfgPictureDistance(jfgWaterPicture.Load(int3(atPx, 0)).a);
         const bool behind = (z > scene * Near) && (scene < Nothing) && (jfgPictureWorldY(atPx, scene, size, aspect, f) >= waterY);
         if (behind) {
             float uHit = u;
@@ -1081,7 +1084,7 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
                     const float mid = (lo + uHit) * 0.5f;
                     const float zMid = 1.0f / lerp(k0, k1, mid);
                     const int2 midPx = clamp(int2((uv0 + across * mid) * size), int2(0, 0), last);
-                    const float sceneMid = jfgPictureDistance(jfgWaterPicture.Load(int3(midPx, 0)).a, f);
+                    const float sceneMid = jfgPictureDistance(jfgWaterPicture.Load(int3(midPx, 0)).a);
                     if ((zMid > sceneMid * Near) && (sceneMid < Nothing) && (jfgPictureWorldY(midPx, sceneMid, size, aspect, f) >= waterY)) {
                         uHit = mid;
                     }
@@ -1094,7 +1097,7 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
             const float2 hit = uv0 + across * uHit;
             const float zHit = 1.0f / lerp(k0, k1, uHit);
             const int2 hitPx = clamp(int2(hit * size), int2(0, 0), last);
-            const float sceneHit = jfgPictureDistance(jfgWaterPicture.Load(int3(hitPx, 0)).a, f);
+            const float sceneHit = jfgPictureDistance(jfgWaterPicture.Load(int3(hitPx, 0)).a);
             // About the ray's distance: within a twentieth of it, or what the ray covers in two pixels (far over the sea,
             // skimming the water, that is hundreds of units).
             const float about = max(max(20.0f, zHit * 0.05f), abs(k0 - k1) * zHit * zHit * perPixel * 2.0f);
@@ -1126,7 +1129,7 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
             // Nor what they show under the water (looking down on open water the top rows are the sea bed, and the
             // far water mirrored it: a pale band along the picture's top, in streaks).
             const int2 tapPx = clamp(int2(tap * size), int2(0, 0), last);
-            const float tapZ = jfgPictureDistance(jfgWaterPicture.Load(int3(tapPx, 0)).a, f);
+            const float tapZ = jfgPictureDistance(jfgWaterPicture.Load(int3(tapPx, 0)).a);
             const float thing = (jfgPictureWorldY(tapPx, tapZ, size, aspect, f) < origin.y - 4.5f) ? 0.0f : (1.0f - smoothstep(9000.0f, 12000.0f, tapZ));
             top += seen.rgb * thing;
             things += thing;
@@ -1217,7 +1220,7 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         // this very pixel and the level lying right at or over the water's point (from a unit under it: the ray skips
         // what is within a quarter unit of its start). A film of water there, as on the pixels beside it. Something that
         // only stands in front of the water (a post, a character) has nothing over the water's point.
-        if ((jfgPictureDistance(jfgWaterPicture.Load(int3(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), 0)).a, f) < zWater) &&
+        if ((jfgPictureDistance(jfgWaterPicture.Load(int3(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), 0)).a) < zWater) &&
             (jfgTraceSolidOf(p - up, up, 13.0f, true, f).t >= 0.0f)) {
             along = 0.0f;
             noBed = false;
@@ -1230,7 +1233,7 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
         // With nothing behind the water: deep, as over open sea with no bed drawn, where the picture has the sky. Unless the
         // level draws a bed without any depth (level 47's river; skyGround.w says so), which the picture's distances can't
         // tell from the sky: there the 36 units or so assumed above.
-        const float behind = jfgPictureDistance(jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).a, f);
+        const float behind = jfgPictureDistance(jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0).a);
         if (behind < Nothing) {
             along = min(max(behind - zWater, 0.0f) * dist / zWater * bentPerStraight, MaxAlong);
         }
@@ -1248,14 +1251,14 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float2 bend = n.xz * (min(depth, 60.0f) * 0.8f * f.hifi11.x / (zWater * 2.0f * f.reflect.z)) * float2(1.0f / aspect, 1.0f);
     const float2 bentUV = uv + bend;
     float4 under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, bentUV, 0);
-    under.a = jfgPictureDistance(under.a, f);
+    under.a = jfgPictureDistance(under.a);
     float2 underUV = bentUV;
     {
         const float2 bentNdc = float2(bentUV.x * 2.0f - 1.0f, 1.0f - bentUV.y * 2.0f);
         const float bentY = eye.y + (f.viewToWorld[0].y * bentNdc.x * aspect * f.reflect.z + f.viewToWorld[1].y * bentNdc.y * f.reflect.z - f.viewToWorld[2].y) * under.a;
         if (any(bentUV < 0.0f) || any(bentUV > 1.0f) || (under.a < zWater) || (bentY > p.y + 1.0f)) {
             under = jfgWaterPicture.SampleLevel(gLinearClampClampSampler, uv, 0);
-            under.a = jfgPictureDistance(under.a, f);
+            under.a = jfgPictureDistance(under.a);
             underUV = uv;
         }
     }
@@ -1267,7 +1270,7 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // comes out too near, and its outline would stay clear of the water's colour.)
 #ifdef JFG_RAY_QUERY
     if (f.hifi12.z > 0.5f) {
-        const float seen = jfgPictureDistance(jfgWaterPicture.Load(int3(clamp(int2(underUV * size), int2(0, 0), int2(size) - 1), 0)).a, f);
+        const float seen = jfgPictureDistance(jfgWaterPicture.Load(int3(clamp(int2(underUV * size), int2(0, 0), int2(size) - 1), 0)).a);
         if ((seen > zWater) && (seen < Nothing) && !film) {
             along = min(along, (seen - zWater) * dist / zWater * bentPerStraight);
         }

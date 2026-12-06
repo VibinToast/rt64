@@ -1435,7 +1435,6 @@ namespace RT64 {
                 descCommonSet->setTexture(descCommonSet->jfgWaterPicture, hifiWaterPicture.get(), RenderTextureLayout::SHADER_READ);
             }
 
-            hifiPictureFar = ssaoFar;
             switchToDepthRead();
             if (colorTarget->multisampling.sampleCount > 1) {
                 worker->commandList->barriers(RenderBarrierStage::COPY, {
@@ -4463,8 +4462,6 @@ namespace RT64 {
             jfgFrameData[0].reflect.w = ((jfgReflectPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi9.x = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f) && (rt64_jfg_hifi_water[0].load(std::memory_order_relaxed) > 0.5f)) ? 1.0f : 0.0f;
             jfgFrameData[0].hifi12.w = ((hifiWaterPicture != nullptr) && (jfgViewTanHalfFovY > 0.0f)) ? 1.0f : 0.0f;
-            // Where the copy has nothing drawn its distance is the far plane's (HifiWaterDepthPS): from just short of it.
-            jfgFrameData[0].picture = { (hifiPictureFar > 0.0f) ? (hifiPictureFar * 0.995f) : 0.0f, 0.0f, 0.0f, 0.0f };
             jfgFrameData[0].hifi18.w = hifiAirReady() ? 1.0f : 0.0f; // recordJfgFog fills the grid before this frame draws
 
             // High Fidelity's temporal anti-aliasing (HifiTaa.hlsl): this frame's jitter (Halton 2, 3 over eight frames), and the
