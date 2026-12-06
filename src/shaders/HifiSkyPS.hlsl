@@ -225,9 +225,18 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         float transmittance = 1.0f;
         float3 scattered = 0.0f;
         const float sunUp = saturate(sun.y * 4.0f);
-        const float3 sunTint = exp(-opticalToSun(float3(0.0f, EarthRadius + 3.0f, 0.0f), normalize(float3(sun.x, max(sun.y, 0.02f), sun.z)))) * 7.0f * sunUp;
+        float3 sunTint = exp(-opticalToSun(float3(0.0f, EarthRadius + 3.0f, 0.0f), normalize(float3(sun.x, max(sun.y, 0.02f), sun.z)))) * 7.0f * sunUp;
         const float3 overhead = lerp(atmosphere(float3(0.0f, 1.0f, 0.0f), sun, f.hifi6.y) * f.hifi8.rgb, jfgPaintedSky(float3(0.0f, 1.0f, 0.0f), sun, f), f.skyAir.w);
-        const float3 skyTint = overhead * f.hifi6.x * 1.1f + float3(0.02f, 0.02f, 0.03f);
+        float3 skyTint = overhead * f.hifi6.x * 1.1f + float3(0.02f, 0.02f, 0.03f);
+        if (f.skyLayers[24].x > 0.5f) {
+            // Shown as painted, the sky is in screen colours: the clouds are lit in the sky's own colours (towards the sun, a
+            // brighter edge), not by the sun's real light, which came out white. The overcast rain brings stays dark under a
+            // dark painted night (a night of rain went grey-white, 2026-12-06).
+            const float3 sunward = baseSky(normalize(float3(sun.x, max(sun.y, 0.05f), sun.z)), sun, f);
+            sunTint = sunward * 1.6f * sunUp;
+            skyTint = overhead * 1.5f; // the clouds' undersides (0.3 of it) to their tops: about the sky's own colour
+
+        }
         const float phase = lerp(phaseHG(c, -0.15f), phaseHG(c, 0.75f), 0.35f) * 12.566371f;
         for (int i = 0; (i < Steps) && (transmittance > 0.02f); i++) {
             const float3 p = camera + dir * (start + (float(i) + grain) * stepLength);

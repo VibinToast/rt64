@@ -285,12 +285,36 @@ void skyRidge(float3 dir, float3 sun, int row, float pixel, float3 horizonColor,
     }
 
     const float azimuth = atan2(dir.x, dir.z);
-    const float r = s.x / 6.2831853f;
-    const float2 q = float2(cos(azimuth), sin(azimuth)) * r + s.w * 7.31f;
-    const float n = jfgFbm2(q, 5);
-    const float ridged = 1.0f - abs(2.0f * n - 1.0f);
-    float h = lerp(n, ridged * ridged, s.y);
-    h = saturate(h * 1.35f - 0.12f);
+    float h;
+    if (s.x > 40.5f) {
+        // Over 40: a treeline, that many crowns round the horizon on a slowly rolling top (noise at that count still read
+        // as mountains, never as a forest's edge, 2026-12-06). Each crown a round top (sharp 0) to a pointed one (100,
+        // firs); neighbours overlap so the line has no gaps.
+        const float count = floor(s.x);
+        const float u = (azimuth / 6.2831853f + 0.5f) * count;
+        const float cell = floor(u);
+        float crowns = 0.0f;
+        for (int k = -1; k <= 1; k++) {
+            const float id = fmod(cell + float(k) + count, count) + s.w * 131.0f;
+            const float centre = cell + float(k) + 0.5f + (jfgHash2(float2(id, 3.1f)) - 0.5f) * 0.6f;
+            const float radius = 0.65f + 0.45f * jfgHash2(float2(id, 7.7f));
+            const float x = saturate(abs(u - centre) / radius);
+            const float profile = lerp(sqrt(1.0f - x * x), 1.0f - x, s.y);
+            crowns = max(crowns, profile * (0.55f + 0.45f * jfgHash2(float2(id, 1.3f))));
+        }
+
+        const float2 qe = float2(cos(azimuth), sin(azimuth)) * (5.0f / 6.2831853f) + s.w * 7.31f;
+        const float roll = jfgFbm2(qe, 3);
+        h = saturate(0.55f + 0.6f * (roll - 0.5f) + 0.45f * crowns);
+    }
+    else {
+        const float r = s.x / 6.2831853f;
+        const float2 q = float2(cos(azimuth), sin(azimuth)) * r + s.w * 7.31f;
+        const float n = jfgFbm2(q, 5);
+        const float ridged = 1.0f - abs(2.0f * n - 1.0f);
+        h = lerp(n, ridged * ridged, s.y);
+        h = saturate(h * 1.35f - 0.12f);
+    }
     const float height = c.w * h;
     const float cover = jfgSmooth01((height - elevation) / max(pixel * 1.5f, 1e-4f));
     if (cover <= 0.0f) {
@@ -302,6 +326,12 @@ void skyRidge(float3 dir, float3 sun, int row, float pixel, float3 horizonColor,
     const float sunSide = 0.8f + 0.35f * dot(flatDir, flatSun) * saturate(sun.y * 3.0f + 0.3f);
     const float low = 1.0f - saturate(elevation / max(height, 1e-4f));
     float3 ridge = c.rgb * sunSide;
+    if (s.x > 40.5f) {
+        // A treeline's leaves: dappled light and shade, about a crown's size and smaller.
+        const float crownsAround = floor(s.x) / 6.2831853f;
+        const float2 leaf = float2(azimuth, elevation) * crownsAround * 2.5f + s.w * 3.7f;
+        ridge *= 0.8f + 0.4f * jfgFbm2(leaf, 3);
+    }
     ridge = lerp(ridge, horizonColor, saturate(s.z * (0.7f + 0.3f * low)));
     color = lerp(color, ridge, cover);
 }
