@@ -653,6 +653,18 @@ namespace RT64 {
                 worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiSkyProbe.get(), RenderTextureLayout::SHADER_READ));
                 descCommonSet->setTexture(descCommonSet->jfgSkyProbe, hifiSkyProbe.get(), RenderTextureLayout::SHADER_READ, hifiSkyProbeView.get());
             }
+
+            // The game's dome as drawn (Keep the game's sky): a small stand-in until a level keeps it.
+            const RenderFormat gameSkyFormat = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
+            RenderClearValue gameSkyClear = RenderClearValue::Color(RenderColor(), gameSkyFormat);
+            hifiGameSkyPicture = worker->device->createTexture(RenderTextureDesc::ColorTarget(4, 4, gameSkyFormat, RenderMultisampling(), &gameSkyClear));
+            if (hifiGameSkyPicture != nullptr) {
+                hifiGameSkyPicture->setName("JFG Game Sky");
+                hifiGameSkyWidth = 4;
+                hifiGameSkyHeight = 4;
+                worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiGameSkyPicture.get(), RenderTextureLayout::SHADER_READ));
+                descCommonSet->setTexture(descCommonSet->jfgGameSky, hifiGameSkyPicture.get(), RenderTextureLayout::SHADER_READ);
+            }
         }
 
         if ((hifiAirBuffer == nullptr) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (shaderLibrary->jfgFogPlain.pipeline != nullptr)) {
@@ -1509,8 +1521,13 @@ namespace RT64 {
         };
         // JFG PORT: High Fidelity: its sky, once, in place of the game's dome: at half size into a float buffer, then scaled
         // onto the picture (the widescreen sides included), for the level to be drawn over.
+        // With the game's sky kept (Keep the game's sky), the sky is made from its dome as drawn instead (game, below): the
+        // dome is copied once drawn, then the same pass draws it at High Fidelity's brightness with the sun's glow and disc
+        // on it, and fills the probe from it where this view sees it (a guess from the same height elsewhere until seen).
         bool hifiSkyDone = false;
-        auto submitHifiSky = [&](float projTanHalf) {
+        bool hifiGameSkyPending = false;  // the dome's draws came; the sky is made at the first draw after them
+        float hifiGameSkyTanHalf = 0.0f;
+        auto submitHifiSky = [&](float projTanHalf, bool game) {
             RenderTarget *colorTarget = fbStorage->colorTarget;
             const uint32_t width = colorTarget->width;
             const uint32_t height = colorTarget->height;
@@ -1530,6 +1547,7 @@ namespace RT64 {
             const float tanHalf = (projTanHalf > 0.0f) ? projTanHalf : 0.57735f;
             memcpy(&skyParams.padding.x, &aspect, sizeof(float));
             memcpy(&skyParams.padding.z, &tanHalf, sizeof(float));
+            skyParams.padding.y = game ? 0x10U : 0U;
             skyParams.screenScale.x = float(buffers->width);
             skyParams.screenScale.y = float(buffers->height);
             worker->commandList->setGraphicsPushConstants(0, &skyParams);
@@ -1542,9 +1560,30 @@ namespace RT64 {
                 worker->commandList->setViewports(RenderViewport(0.0f, 0.0f, float(HifiSkyProbeWidth), float(HifiSkyProbeHeight)));
                 worker->commandList->setScissors(RenderRect(0, 0, int32_t(HifiSkyProbeWidth), int32_t(HifiSkyProbeHeight)));
                 interop::RasterParams probeParams = skyParams;
-                probeParams.padding.y = 1U;
+                probeParams.padding.y = 1U | (game ? 0x10U : 0U);
                 probeParams.screenScale.x = float(HifiSkyProbeWidth);
                 probeParams.screenScale.y = float(HifiSkyProbeHeight);
+                if (game) {
+                    // A new level (the dome not drawn for a while) or the sky before it High Fidelity's own: nothing seen yet.
+                    if ((hifiGameSkyFrame == 0) || ((jfgFrame - hifiGameSkyFrame) > 20U)) {
+                        worker->commandList->clearColor(0, RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
+                    }
+
+                    if (hifiSkyFillPipeline != nullptr) {
+                        interop::RasterParams fillParams = probeParams;
+                        fillParams.padding.y = 2U | 0x10U;
+                        worker->commandList->setPipeline(hifiSkyFillPipeline);
+                        worker->commandList->setGraphicsPushConstants(0, &fillParams);
+                        worker->commandList->drawInstanced(3, 1, 0, 0);
+                        worker->commandList->setPipeline(hifiSkyPipeline);
+                    }
+
+                    hifiGameSkyFrame = jfgFrame;
+                }
+                else {
+                    hifiGameSkyFrame = 0;
+                }
+
                 worker->commandList->setGraphicsPushConstants(0, &probeParams);
                 worker->commandList->drawInstanced(3, 1, 0, 0);
                 worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiSkyProbe.get(), RenderTextureLayout::SHADER_READ));
@@ -1567,6 +1606,47 @@ namespace RT64 {
             worker->commandList->setGraphicsPushConstants(0, &cb);
             worker->commandList->drawInstanced(3, 1, 0, 0);
             switchToGraphicsPipeline();
+        };
+        // JFG PORT: High Fidelity with the game's sky kept: the dome as drawn so far copied (t90), then the sky made from it.
+        auto submitHifiGameSky = [&](float projTanHalf) {
+            RenderTarget *colorTarget = fbStorage->colorTarget;
+            const uint32_t width = colorTarget->width;
+            const uint32_t height = colorTarget->height;
+            if ((hifiGameSkyPicture == nullptr) || (hifiGameSkyWidth != width) || (hifiGameSkyHeight != height)) {
+                if (hifiGameSkyPicture != nullptr) {
+                    bloomSnapshotRetired.emplace_back(std::move(hifiGameSkyPicture));
+                }
+
+                RenderClearValue clear = RenderClearValue::Color(RenderColor(), colorTarget->format);
+                hifiGameSkyPicture = worker->device->createTexture(RenderTextureDesc::ColorTarget(width, height, colorTarget->format, RenderMultisampling(), &clear));
+                if (hifiGameSkyPicture == nullptr) {
+                    return;
+                }
+
+                hifiGameSkyPicture->setName("JFG Game Sky");
+                hifiGameSkyWidth = width;
+                hifiGameSkyHeight = height;
+                descCommonSet->setTexture(descCommonSet->jfgGameSky, hifiGameSkyPicture.get(), RenderTextureLayout::SHADER_READ);
+            }
+
+            switchToDepthRead();
+            if (colorTarget->multisampling.sampleCount > 1) {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::RESOLVE_SOURCE),
+                    RenderTextureBarrier(hifiGameSkyPicture.get(), RenderTextureLayout::RESOLVE_DEST)
+                });
+                worker->commandList->resolveTexture(hifiGameSkyPicture.get(), colorTarget->texture.get());
+            }
+            else {
+                worker->commandList->barriers(RenderBarrierStage::COPY, {
+                    RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COPY_SOURCE),
+                    RenderTextureBarrier(hifiGameSkyPicture.get(), RenderTextureLayout::COPY_DEST)
+                });
+                worker->commandList->copyTexture(hifiGameSkyPicture.get(), colorTarget->texture.get());
+            }
+
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiGameSkyPicture.get(), RenderTextureLayout::SHADER_READ));
+            submitHifiSky(projTanHalf, true);
         };
         // JFG PORT: High Fidelity: the picture's light multiplied by the exposure the eye has adapted to.
         auto submitHifiExposure = [&]() {
@@ -2049,6 +2129,18 @@ namespace RT64 {
                 assert(fbStorage->colorTarget != nullptr);
 
                 const bool typeDifferent = (drawCall.type != previousCallType);
+
+                // JFG PORT: High Fidelity with the game's sky kept: its dome's draws go in as the game has them; at the first
+                // draw after them, the sky is made from what they drew.
+                if (hifiWanted && drawCall.triangles.jfgGameSky) {
+                    hifiGameSkyPending = true;
+                    hifiGameSkyTanHalf = drawCall.triangles.jfgTanHalfFovY;
+                }
+                else if (hifiWanted && hifiGameSkyPending && !hifiSkyDone && (hifiSkyPipeline != nullptr) && (hifiSkyCompositePipeline != nullptr)) {
+                    hifiGameSkyPending = false;
+                    hifiSkyDone = true;
+                    submitHifiGameSky(hifiGameSkyTanHalf);
+                }
                 const bool testZDifferent = (drawCall.type == InstanceDrawCall::Type::IndexedTriangles) && (drawCall.triangles.vertexTestZ != previousVertexTestZ);
                 if (typeDifferent || testZDifferent) {
                     switch (drawCall.type) {
@@ -2078,7 +2170,7 @@ namespace RT64 {
                 if (hifiWanted && triangles.jfgSky && (hifiSkyPipeline != nullptr) && (hifiSkyCompositePipeline != nullptr)) {
                     if (!hifiSkyDone) {
                         hifiSkyDone = true;
-                        submitHifiSky(triangles.jfgTanHalfFovY);
+                        submitHifiSky(triangles.jfgTanHalfFovY, false);
                     }
 
                     continue;
@@ -2998,6 +3090,7 @@ namespace RT64 {
         hifiGrassRayPipeline = rasterShaderUber->hifiGrassRayPipeline.get();
         hifiSkyPipeline = rasterShaderUber->hifiSkyPipeline.get();
         hifiSkyCompositePipeline = rasterShaderUber->hifiSkyCompositePipeline.get();
+        hifiSkyFillPipeline = rasterShaderUber->hifiSkyFillPipeline.get();
         hifiWaterDepthPipeline = rasterShaderUber->hifiWaterDepthPipeline.get();
         hifiFirePipeline = rasterShaderUber->hifiFirePipeline.get();
         hifiSprayPipeline = rasterShaderUber->hifiSprayPipeline.get();
@@ -3911,6 +4004,7 @@ namespace RT64 {
                         // RasterPS by their normals.
                         triangles.jfgUnlit = false;
                         triangles.jfgSky = false;
+                        triangles.jfgGameSky = false;
                         if (!call.callDesc.jfgLevel && call.shaderDesc.otherMode.zCmp() && !jfgSolidWorlds.empty() && jfgLevelCamera(proj)) {
                             const int64_t world = jfgCallWorld(call);
                             triangles.jfgUnlit = call.shaderDesc.otherMode.zUpd() || ((world >= 0) && (jfgSolidWorlds.count(uint32_t(world)) > 0));
@@ -3936,6 +4030,7 @@ namespace RT64 {
                             jfgLevelDrawn = jfgLevelDrawn || call.callDesc.jfgLevel;
                             const bool jfgBeforeLevel = jfgPairHasLevel && (!jfgLevelDrawn || jfgPanelSky(call)) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0);
                             triangles.jfgSky = jfgBeforeLevel && (rt64_jfg_hifi_sky_on.load(std::memory_order_relaxed) != 0);
+                            triangles.jfgGameSky = jfgBeforeLevel && (rt64_jfg_hifi_sky_on.load(std::memory_order_relaxed) == 0);
                             static const bool logSky = getenv("RT64_JFG_DEBUG_SKY") != nullptr;
                             if (logSky && jfgBeforeLevel) {
                                 fprintf(stderr, "[RT64 JFG] sky draw: %u triangles\n", call.callDesc.triangleCount);
@@ -4336,9 +4431,12 @@ namespace RT64 {
                 frame.fires[i] = { rt64_jfg_hifi_fires[i * 4].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 1].load(std::memory_order_relaxed),
                     rt64_jfg_hifi_fires[i * 4 + 2].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 3].load(std::memory_order_relaxed) };
                 const float phase = fmodf(std::fabs(float(frame.fires[i].x) * 0.013f + float(frame.fires[i].z) * 0.029f), 6.2831853f); // by place, not by number
-                const float n = 0.22f * sinf(hifiTime * 5.1f + phase) + 0.16f * sinf(hifiTime * 11.7f + phase * 1.7f) + 0.12f * sinf(hifiTime * 23.3f + phase * 2.9f);
-                flicker[i] = std::max(1.0f + n * 0.7f * fireParam(7), 0.0f);
-                lightFlicker[i] = std::max(1.0f + n * 1.3f * fireParam(7), 0.15f); // the light swings more: it is only part of what lights the ground
+                // Slow and gentle (2026-12-05, photosensitivity): nothing faster than about once a second, the flames within
+                // about a fifth of their average and the light they cast within about a sixth (it was up to 3.7 swings a
+                // second and two thirds of the light: the room strobed). n stays within -0.48 to 0.48.
+                const float n = 0.24f * sinf(hifiTime * 2.3f + phase) + 0.16f * sinf(hifiTime * 4.1f + phase * 1.7f) + 0.08f * sinf(hifiTime * 6.7f + phase * 2.9f);
+                flicker[i] = std::max(1.0f + n * 0.45f * fireParam(7), 0.0f);
+                lightFlicker[i] = std::max(1.0f + n * 0.35f * fireParam(7), 0.15f);
             }
 
             frame.fireFlicker[0] = { flicker[0], flicker[1], flicker[2], flicker[3] };

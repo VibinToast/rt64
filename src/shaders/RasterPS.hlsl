@@ -1803,9 +1803,25 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
 
         if (jfgF.sunDir.w > 0.5f) {
-            const float3 sun = jfgF.sunColor.rgb * jfgF.sunColor.w * jfgSunVisibility(vertexWorldPos.xyz, n, darkness) * jfgCloudLit(vertexWorldPos.xyz, jfgF);
-            brightness += sun * saturate(dot(nb, jfgF.sunDir.xyz));
-            jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, sun, jfgShineStrengthChar, jfgSharpnessChar);
+            if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+                // High Fidelity: the same sun as the level (its hue at its own strength, linear), so a character stands
+                // in the light the level is in and the sun's placement lights them too.
+                const float sunPeak = max(jfgF.sunColor.r, max(jfgF.sunColor.g, jfgF.sunColor.b));
+                const float3 sunLinear = pow(jfgF.sunColor.rgb / max(sunPeak, 1e-3f), 2.2f) * jfgF.hifi.x * jfgSunVisibility(vertexWorldPos.xyz, n, darkness) * jfgCloudLit(vertexWorldPos.xyz, jfgF);
+                jfgLightLinear += sunLinear * saturate(dot(nb, jfgF.sunDir.xyz));
+                jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, pow(sunLinear, 1.0f / 2.2f), jfgShineStrengthChar, jfgSharpnessChar);
+            }
+            else {
+                const float3 sun = jfgF.sunColor.rgb * jfgF.sunColor.w * jfgSunVisibility(vertexWorldPos.xyz, n, darkness) * jfgCloudLit(vertexWorldPos.xyz, jfgF);
+                brightness += sun * saturate(dot(nb, jfgF.sunDir.xyz));
+                jfgSpecular += jfgShine(nb, vertexWorldPos.xyz, jfgF.sunDir.xyz, sun, jfgShineStrengthChar, jfgSharpnessChar);
+            }
+        }
+
+        // High Fidelity: the sky's light from above, as on the level (2026-12-05: characters had only the game's own light
+        // on them, a silhouette against a sunlit level). Its sides get half, its underside none.
+        if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f);
         }
 
         float3 added = float3(0.0f, 0.0f, 0.0f);

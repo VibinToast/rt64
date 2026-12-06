@@ -114,6 +114,7 @@ namespace RT64 {
         RenderPipeline *hifiGrassRayPipeline = nullptr;
         RenderPipeline *hifiSkyPipeline = nullptr;
         RenderPipeline *hifiSkyCompositePipeline = nullptr;
+        RenderPipeline *hifiSkyFillPipeline = nullptr;
         RenderPipeline *hifiWaterDepthPipeline = nullptr;
         RenderPipeline *hifiFirePipeline = nullptr; // JFG PORT: embers, smoke and heat haze (HifiFire.hlsl)
         RenderPipeline *hifiSprayPipeline = nullptr; // JFG PORT: drops and mist over disturbed water (HifiSpray.hlsl)
@@ -202,6 +203,9 @@ namespace RT64 {
         std::unique_ptr<RenderTextureView> hifiSkyProbeView;
         std::unique_ptr<RenderFramebuffer> hifiSkyProbeFramebuffer;
         uint32_t hifiSkyProbeFrame = 0; // jfgFrame it was last drawn in (0: never)
+        std::unique_ptr<RenderTexture> hifiGameSkyPicture; // JFG PORT: the game's dome as drawn, when a level keeps it (t90)
+        uint32_t hifiGameSkyWidth = 0, hifiGameSkyHeight = 0;
+        uint32_t hifiGameSkyFrame = 0; // jfgFrame the probe was last filled from the game's dome in (0: never)
         std::unique_ptr<RenderTexture> hifiTaaMotion; // how far moving things' pixels moved (u88: RasterPS writes, HifiTaa.hlsl reads and clears)
         float hifiTaaAspect = 0.0f; // the main picture's aspect, for RasterMotion (JfgFrame.taa2.z)
         uint32_t hifiTaaWidth = 0;

@@ -750,6 +750,17 @@ namespace RT64 {
                 RenderGraphicsPipelineDesc skyDesc = ssaoDesc;
                 skyDesc.pixelShader = hifiSkyShader.get();
                 hifiSkyPipeline = device->createGraphicsPipeline(skyDesc);
+
+                // The game's sky kept: the probe's parts not seen yet take a guess, the seen ones (alpha 1) stay.
+                RenderBlendDesc &fillBlend = skyDesc.renderTargetBlend[0];
+                fillBlend.blendEnabled = true;
+                fillBlend.srcBlend = RenderBlend::INV_DEST_ALPHA;
+                fillBlend.dstBlend = RenderBlend::DEST_ALPHA;
+                fillBlend.blendOp = RenderBlendOperation::ADD;
+                fillBlend.srcBlendAlpha = RenderBlend::ZERO;
+                fillBlend.dstBlendAlpha = RenderBlend::ONE;
+                fillBlend.blendOpAlpha = RenderBlendOperation::ADD;
+                hifiSkyFillPipeline = device->createGraphicsPipeline(skyDesc);
             }
 
             // JFG PORT: the distance of each pixel into the alpha of the scene's copy under High Fidelity's water (HifiWaterDepthPS.hlsl).

@@ -105,7 +105,7 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
             halfSize = float2(0.9f, 0.9f + speed * 0.03f);
             const float cool = phase;
             const float3 hot = lerp(float3(7.0f, 2.6f, 0.6f), float3(2.2f, 0.35f, 0.05f), cool);
-            const float twinkle = 0.7f + 0.3f * sin(t * 23.0f + seed * 5.0f);
+            const float twinkle = 0.7f + 0.3f * sin(t * 9.0f + seed * 5.0f); // an ember twinkles about 1.4 times a second (was 3.7; photosensitivity)
             color = float4(hot * pow(1.0f - cool, 0.8f) * twinkle * flicker, 0.0f);
             kind = 0.0f;
         }

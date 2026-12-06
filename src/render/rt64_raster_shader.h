@@ -89,6 +89,7 @@ namespace RT64 {
         std::unique_ptr<RenderPipeline> hifiGrassPipeline; // the renderer's layout
         std::unique_ptr<RenderPipeline> hifiGrassRayPipeline; // ... with the sun's shadows
         std::unique_ptr<RenderPipeline> hifiSkyPipeline; // the renderer's layout, into a float buffer
+        std::unique_ptr<RenderPipeline> hifiSkyFillPipeline; // ... into the sky probe where nothing was seen yet (its alpha 0)
         std::unique_ptr<RenderPipeline> hifiSkyCompositePipeline; // bloom layout
         std::unique_ptr<RenderPipeline> hifiWaterDepthPipeline; // the renderer's layout
         std::unique_ptr<RenderPipeline> hifiFirePipeline; // JFG PORT: embers, smoke and heat haze over the fires (HifiFire.hlsl)

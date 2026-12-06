@@ -6,7 +6,12 @@
 // two-lobed phase, the powder effect, approximate multiple scattering). All of it follows the level's sun.
 //
 // Parameters (RasterParams): padding.x = aspect, padding.z = tan(half the vertical field of view) as floats,
-// screenScale.xy = this buffer's size.
+// screenScale.xy = this buffer's size; padding.y: low bits 1 the probe, 2 its parts not seen yet (game mode), 0x10 game mode.
+//
+// Game mode (a level that keeps the game's sky): the game's dome as it drew it (t90, copied before the level) at the Sky
+// tab's brightness, with the sun's glow and disc on it, and into the probe from it: where this view sees a direction, its
+// colour there (alpha 1); where nothing has seen yet, the picture's colour at the same height straight ahead (alpha 0, the
+// fill pipeline keeping what was seen).
 //
 
 #include "shared/rt64_raster_params.h"
@@ -16,6 +21,7 @@
 
 [[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
 StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
+Texture2D<float4> jfgGameSky : register(t90, space0);
 
 #include "JfgSky.hlsli"
 
@@ -106,7 +112,8 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float3 viewDir = float3(ndc.x * aspect * tanHalf, ndc.y * tanHalf, -1.0f);
     // padding.y 1: the probe, the whole sky round the camera (longitude across, latitude down: jfgSkyProbeAt in RasterPS), for
     // the water's mirror; without the sun's disc (the water has its own glints of it).
-    const bool probe = gConstants.padding.y == 1u;
+    const uint pass = gConstants.padding.y & 0xFu;
+    const bool probe = pass != 0u;
     float3 dir = normalize(f.viewToWorld[0].xyz * viewDir.x + f.viewToWorld[1].xyz * viewDir.y + f.viewToWorld[2].xyz * viewDir.z);
     if (probe) {
         const float lon = (pos.x / gConstants.screenScale.x) * 6.2831853f - 3.1415927f;
@@ -116,6 +123,45 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     const float3 sun = f.sunDir.xyz;
     const float3 camera = f.camera.xyz;
     const float c = dot(dir, sun);
+    const float SunEdge = 0.99985f;
+    if ((gConstants.padding.y & 0x10u) != 0u) {
+        uint gw, gh;
+        jfgGameSky.GetDimensions(gw, gh);
+        float2 at = pos.xy / gConstants.screenScale.xy;
+        if (probe) {
+            const float2 frustum = float2(aspect * tanHalf, tanHalf);
+            float3 look = dir;
+            if (pass == 2u) {
+                // Not seen yet: the same height straight ahead, its colour at the picture's edge if it is off it.
+                float3 ahead = -f.viewToWorld[2].xyz;
+                ahead = normalize(float3(ahead.x, 0.0f, ahead.z) + float3(0.0f, 0.0f, 1e-4f));
+                const float across = sqrt(saturate(1.0f - dir.y * dir.y));
+                look = float3(ahead.x * across, dir.y, ahead.z * across);
+            }
+
+            const float3 v = float3(dot(look, f.viewToWorld[0].xyz), dot(look, f.viewToWorld[1].xyz), dot(look, f.viewToWorld[2].xyz));
+            float2 ndc = v.xy / max(-v.z, 1e-3f) / frustum;
+            if (pass == 2u) {
+                ndc = clamp(ndc, -1.0f, 1.0f);
+            }
+            else if ((v.z > -1e-3f) || any(abs(ndc) > 1.0f)) {
+                discard;
+            }
+
+            at = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+        }
+
+        const int2 texel = clamp(int2(at * float2(gw, gh)), int2(0, 0), int2(gw, gh) - 1);
+        float3 game = jfgGameSky.Load(int3(texel, 0)).rgb * f.hifi6.x + jfgSunGlow(dir, sun, f) * f.skyAirColor.w;
+        if ((c > SunEdge) && (dir.y > 0.0f) && !probe) {
+            const float r = saturate((1.0f - c) / (1.0f - SunEdge));
+            const float limb = 1.0f - 0.6f * (1.0f - sqrt(1.0f - r));
+            game += float3(1.0f, 0.93f, 0.82f) * 45.0f * f.hifi7.z * limb * saturate(sun.y * 6.0f);
+        }
+
+        return float4(min(game, 60.0f), (pass == 2u) ? 0.0f : 1.0f);
+    }
+
     BetaR = RealBetaR * f.skyAir.x * f.skyAirColor.rgb;
     BetaM = RealBetaM * f.skyAir.y * f.skyHazeColor.rgb;
     HazeLean = f.skyAir.z;
@@ -135,7 +181,6 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     }
 
     // The sun's disc, darker towards its limb, and not through the ground's haze.
-    const float SunEdge = 0.99985f;
     if ((c > SunEdge) && (dir.y > 0.0f) && !probe) {
         const float r = saturate((1.0f - c) / (1.0f - SunEdge));
         const float limb = 1.0f - 0.6f * (1.0f - sqrt(1.0f - r));

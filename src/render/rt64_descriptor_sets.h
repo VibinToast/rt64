@@ -173,6 +173,7 @@ namespace RT64 {
         uint32_t jfgPrevWorldPos;
         uint32_t jfgMotion;
         uint32_t jfgSkyProbe;
+        uint32_t jfgGameSky;
         uint32_t gLinearWrapWrapSampler;
         uint32_t gLinearWrapMirrorSampler;
         uint32_t gLinearWrapClampSampler;
@@ -270,6 +271,7 @@ namespace RT64 {
             jfgPrevWorldPos = builder.addByteAddressBuffer(87); // where each vertex was in the world the frame before (RasterVS)
             jfgMotion = builder.addReadWriteTexture(88); // how far the pixels of moving things moved (RasterPS writes, HifiTaa.hlsl reads)
             jfgSkyProbe = builder.addTexture(89); // High Fidelity's sky as drawn, all round (HifiSkyPS's probe mode; the water's mirror)
+            jfgGameSky = builder.addTexture(90); // the game's sky dome as drawn this frame, when a level keeps it (HifiSkyPS's game mode)
             gLinearWrapWrapSampler = builder.addImmutableSampler(7, samplerLibrary.linear.wrapWrap.get());
             gLinearWrapMirrorSampler = builder.addImmutableSampler(8, samplerLibrary.linear.wrapMirror.get());
             gLinearWrapClampSampler = builder.addImmutableSampler(9, samplerLibrary.linear.wrapClamp.get());

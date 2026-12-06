@@ -53,6 +53,7 @@ namespace RT64 {
                 float jfgDepthOffset;
                 bool jfgLevel; // JFG PORT: the level's own geometry (DrawCall::jfgLevel): gets the per-pixel level lighting
                 bool jfgSky; // JFG PORT: the game's sky dome, replaced by High Fidelity's sky
+                bool jfgGameSky; // JFG PORT: ... or kept (Keep the game's sky): High Fidelity's sky is then made from it
                 bool jfgUnlit; // JFG PORT: a solid 3D draw outside the level through the level's camera (RASTER_JFG_UNLIT)
                 bool jfgUnderSheet; // JFG PORT: a see-through draw that may lie under High Fidelity's water: gets its two turns (drawOrder)
             } triangles;
