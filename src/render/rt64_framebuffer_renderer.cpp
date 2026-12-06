@@ -1879,7 +1879,9 @@ namespace RT64 {
         // JFG PORT: High Fidelity's rain (HifiRain.hlsl): drops around the camera and splashes where they land.
         auto submitHifiRain = [&]() {
             RenderPipeline *pipeline = (jfgRayFrame && (hifiRainRayPipeline != nullptr)) ? hifiRainRayPipeline : hifiRainPipeline;
-            if (!hifiRainWanted || (pipeline == nullptr) || (ssaoNear <= 0.0f)) {
+            // Nor with the eye under water: the drops fell through the water as if it weren't there, and what falls on its
+            // surface is lost in the view up through it anyway (HifiUnder.hlsl).
+            if (!hifiRainWanted || (pipeline == nullptr) || (ssaoNear <= 0.0f) || hifiUnderWater) {
                 return;
             }
 
