@@ -22,6 +22,7 @@
 [[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
 StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
 Texture2D<float4> jfgGameSky : register(t90, space0);
+Texture2D<float4> jfgExposure : register(t91, space0); // last frame's brightness measurement (BloomPS BLOOM_MEASURE)
 
 #include "JfgSky.hlsli"
 #include "HifiSkyLayers.hlsli"
@@ -264,5 +265,18 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     skyCloudSea(dir, sun, camera, pixel, horizonColor, f, color);
     skyRidge(dir, sun, 5, pixel, horizonColor, f, color);
     skyRidge(dir, sun, 7, pixel, horizonColor, f, color);
+    // Shown as painted: what the sky's settings say is what the screen shows, the tone map (BloomPS hifiAces) and the
+    // exposure the eye has adapted to undone, as the game's own painted skies were bright and deep. The mirror (probe)
+    // and the sky light keep the sky's own light. Above white (the sun), the rest is light for the glow.
+    if (!probe && (f.skyLayers[24].x > 0.5f)) {
+        float measured = jfgExposure.Load(int3(0, 0, 0)).r;
+        if (!(abs(measured) < 30.0f)) {
+            measured = log(0.3f);
+        }
+
+        const float exposure = pow(clamp(0.18f / exp(measured), 0.35f, 2.5f), saturate(f.skyLayers[24].z)) * max(f.skyLayers[24].y, 0.05f); // as BloomPS's BLOOM_EXPOSE
+        color = jfgUntonemap(min(color, 1.0f)) / exposure + max(color - 1.0f, 0.0f) / exposure;
+    }
+
     return float4(min(color, 60.0f), 1.0f);
 }

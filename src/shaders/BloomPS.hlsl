@@ -149,7 +149,10 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         [unroll]
         for (int x = 0; x < 4; x++) {
             const int2 o = int2(((x * 2 + 1) * scale) / 8, ((y * 2 + 1) * scale) / 8);
-            sum += loadInput(min(base + o, maxP));
+            // A sky shown as painted (HifiSkyPS) has colours deeper than light alone gives (a channel below zero): it
+            // doesn't glow, as the painted skies it copies never did.
+            const float3 source = loadInput(min(base + o, maxP));
+            sum += (min(source.r, min(source.g, source.b)) < -0.01f) ? float3(0.0f, 0.0f, 0.0f) : source;
         }
     }
 
@@ -162,20 +165,27 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     return float4(color * contribution, 1.0f);
 #elif defined(BLOOM_MEASURE)
     // The picture's average log brightness from a 16 x 16 grid, blended into the 1 x 1 target over time (eye adaptation).
+    // A sky shown as painted (a channel below zero, HifiSkyPS) is left out: it is made for the exposure, not lit, and
+    // counted it would drag the exposure down and itself up with it.
     float sum = 0.0f;
+    float count = 0.0f;
     [unroll]
     for (int y = 0; y < 16; y++) {
         [unroll]
         for (int x = 0; x < 16; x++) {
             const float3 c = loadInput(int2((x * 2 + 1) * width / 32, (y * 2 + 1) * height / 32));
-            sum += log(max(dot(c, float3(0.2126f, 0.7152f, 0.0722f)), 1e-3f));
+            const float counted = (min(c.r, min(c.g, c.b)) < -0.01f) ? 0.0f : 1.0f;
+            sum += log(max(dot(c, float3(0.2126f, 0.7152f, 0.0722f)), 1e-3f)) * counted;
+            count += counted;
         }
     }
 
-    return float4(sum.xxx / 256.0f, gConstants.intensity);
+    // All painted sky: the exposure for middle grey at 0.3 (HifiSkyPS takes the same when it has no measurement).
+    const float average = (count > 0.5f) ? (sum / count) : log(0.3f);
+    return float4(average.xxx, gConstants.intensity);
 #elif defined(BLOOM_EXPOSE)
     // Multiplied into the scene: middle grey at the average, within limits so dark and bright places keep their mood.
-    const float exposure = clamp(0.18f / exp(loadInput(int2(0, 0)).r), 0.35f, 2.5f) * gConstants.exposureBias;
+    const float exposure = pow(clamp(0.18f / exp(loadInput(int2(0, 0)).r), 0.35f, 2.5f), saturate(gConstants.autoExposure)) * gConstants.exposureBias;
     return float4(exposure.xxx, 1.0f);
 #elif defined(BLOOM_TONEMAP)
     // Scene light -> display colour; the HUD then draws over it as it always did.

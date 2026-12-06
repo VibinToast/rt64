@@ -160,7 +160,7 @@ std::atomic<float> rt64_jfg_hifi_sky_look[28] = {
     1.0f, 1.0f, 0.76f, 0.0f,  1.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f, 1.0f, 0.15f,  0.12f, 0.18f, 0.27f, 0.5236f,
     0.38f, 0.39f, 0.41f, 0.15f,  0.035f, 0.024f, 0.014f, 0.0f,  1.0f, 1.0f, 1.0f, 0.0f };
 std::atomic<int> rt64_jfg_hifi_sky_on{ 1 };
-std::atomic<float> rt64_jfg_hifi_sky_layers[96] = {}; // JFG PORT: the sky's layers (JfgFrame skyLayers, 4 floats each)
+std::atomic<float> rt64_jfg_hifi_sky_layers[100] = {}; // JFG PORT: the sky's layers (JfgFrame skyLayers, 4 floats each)
 std::atomic<float> rt64_jfg_hifi_clouds{ 0.45f };
 std::atomic<float> rt64_jfg_hifi_cloud_thickness{ 2800.0f };
 std::atomic<float> rt64_jfg_hifi_wind{ 60.0f };
@@ -173,6 +173,8 @@ std::atomic<float> rt64_jfg_hifi_shine{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_sky{ 0.6f };
 std::atomic<float> rt64_jfg_hifi_ambient{ 0.6f };
 std::atomic<float> rt64_jfg_hifi_exposure{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_auto_exposure{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_sky_tint{ 1.0f }; // JFG PORT: how much of the painted sky's colour the sky light takes (0-1) // JFG PORT: how much the view adapts to its brightness (0-1)
 std::atomic<float> rt64_jfg_hifi_bloom{ 0.3f };
 std::atomic<float> rt64_jfg_hifi_saturation{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_gamma{ 1.0f };
@@ -665,6 +667,15 @@ namespace RT64 {
                 hifiGameSkyHeight = 4;
                 worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(hifiGameSkyPicture.get(), RenderTextureLayout::SHADER_READ));
                 descCommonSet->setTexture(descCommonSet->jfgGameSky, hifiGameSkyPicture.get(), RenderTextureLayout::SHADER_READ);
+            }
+
+            // The brightness measurement (t91), for a sky shown as painted: the 1 x 1 target, bound again when it is made anew.
+            if (BloomBuffers *measure = getBloomBuffers(worker, 1, 1)) {
+                if (measure->texture[0].get() != hifiExposureBound) {
+                    worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(measure->texture[0].get(), RenderTextureLayout::SHADER_READ));
+                    descCommonSet->setTexture(descCommonSet->jfgExposure, measure->texture[0].get(), RenderTextureLayout::SHADER_READ, measure->textureView[0].get());
+                    hifiExposureBound = measure->texture[0].get();
+                }
             }
         }
 
@@ -1529,6 +1540,14 @@ namespace RT64 {
         bool hifiGameSkyPending = false;  // the dome's draws came; the sky is made at the first draw after them
         float hifiGameSkyTanHalf = 0.0f;
         auto submitHifiSky = [&](float projTanHalf, bool game) {
+            // The brightness measurement (t91), for a sky shown as painted: the 1 x 1 target, bound again when it is made anew.
+            if (BloomBuffers *measure = getBloomBuffers(worker, 1, 1)) {
+                if (measure->texture[0].get() != hifiExposureBound) {
+                    worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(measure->texture[0].get(), RenderTextureLayout::SHADER_READ));
+                    descCommonSet->setTexture(descCommonSet->jfgExposure, measure->texture[0].get(), RenderTextureLayout::SHADER_READ, measure->textureView[0].get());
+                    hifiExposureBound = measure->texture[0].get();
+                }
+            }
             RenderTarget *colorTarget = fbStorage->colorTarget;
             const uint32_t width = colorTarget->width;
             const uint32_t height = colorTarget->height;
@@ -1662,6 +1681,7 @@ namespace RT64 {
             hifiMeasured = buffers->texture[0].get();
             cb.intensity = first ? 1.0f : 0.02f; // about two seconds to adapt at 60 pictures a second
             cb.exposureBias = rt64_jfg_hifi_exposure.load(std::memory_order_relaxed);
+            cb.autoExposure = rt64_jfg_hifi_auto_exposure.load(std::memory_order_relaxed);
             worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
                 RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::SHADER_READ),
                 RenderTextureBarrier(buffers->texture[0].get(), RenderTextureLayout::COLOR_WRITE)
@@ -4390,7 +4410,7 @@ namespace RT64 {
             // the renderer sets up more frames than the sky is drawn in (in-between frames, a picture's several targets), and
             // the water flashed between the sky's mirror and the sky light many times a second.
             frame.skyGlow.w = ((hifiSkyProbe != nullptr) && (hifiSkyProbeFrame != 0) && ((jfgFrame - hifiSkyProbeFrame) <= 8U)) ? 1.0f : 0.0f;
-            for (int i = 0; i < 24; i++) {
+            for (int i = 0; i < 25; i++) {
                 frame.skyLayers[i] = { rt64_jfg_hifi_sky_layers[i * 4].load(std::memory_order_relaxed), rt64_jfg_hifi_sky_layers[i * 4 + 1].load(std::memory_order_relaxed),
                     rt64_jfg_hifi_sky_layers[i * 4 + 2].load(std::memory_order_relaxed), rt64_jfg_hifi_sky_layers[i * 4 + 3].load(std::memory_order_relaxed) };
             }
@@ -4497,7 +4517,8 @@ namespace RT64 {
             frame.sky.y *= hifiSkyParam(9);
             frame.sky.z *= hifiSkyParam(10);
             // The painted sky's colour (its top and horizon, as sRGB-like values as this is), by how much of it shows, at the
-            // physical sky light's brightness.
+            // physical sky light's brightness; with less of its colour (Sky light colour), towards white at that brightness, so
+            // a deep sunset sky doesn't tint everything it lights.
             const float painted = frame.skyAir.w;
             if (painted > 0.0f) {
                 auto toGamma = [](float c) { return powf(std::max(c, 0.0f), 1.0f / 2.2f); };
@@ -4507,9 +4528,10 @@ namespace RT64 {
                 const float physLuma = frame.sky.x * 0.2126f + frame.sky.y * 0.7152f + frame.sky.z * 0.0722f;
                 const float paintLuma = std::max(pr * 0.2126f + pg * 0.7152f + pb * 0.0722f, 1e-3f);
                 const float k = physLuma / paintLuma;
-                frame.sky.x += (pr * k - frame.sky.x) * painted;
-                frame.sky.y += (pg * k - frame.sky.y) * painted;
-                frame.sky.z += (pb * k - frame.sky.z) * painted;
+                const float tint = std::clamp(rt64_jfg_hifi_sky_tint.load(std::memory_order_relaxed), 0.0f, 1.0f);
+                frame.sky.x += (physLuma + (pr * k - physLuma) * tint - frame.sky.x) * painted;
+                frame.sky.y += (physLuma + (pg * k - physLuma) * tint - frame.sky.y) * painted;
+                frame.sky.z += (physLuma + (pb * k - physLuma) * tint - frame.sky.z) * painted;
             }
         }
 

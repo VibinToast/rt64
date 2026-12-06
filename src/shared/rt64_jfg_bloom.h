@@ -17,7 +17,7 @@ namespace interop {
         uint scale;         // extract: full-resolution pixels per bloom-buffer pixel; composite: same
         uint directionX;    // blur: 1 for the horizontal pass
         uint directionY;    // blur: 1 for the vertical pass
-        uint padding;
+        float autoExposure; // expose: how much the view adapts to its brightness (0-1; 0: the exposure is the bias alone)
         // High Fidelity (BLOOM_EXPOSE, BLOOM_TONEMAP). measure uses intensity as its blend amount.
         float exposureBias; // expose: a multiplier on the adapted exposure
         float saturation;   // tone map: colour grade

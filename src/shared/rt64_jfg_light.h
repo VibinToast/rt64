@@ -133,7 +133,9 @@ namespace interop {
         //  18: xyz = the galaxy band's pole, w = its half width; 19: rgb = its colour, w = nebulae
         //  20: rgb = the nebulae's colour, w = their size; 21: rgb = their second colour, w = their shape
         //  22: rgb = the wisps' colour, w = how much; 23: x = their scale, y = stretch, z = direction, w = cover + shape x 10
-        float4 skyLayers[24];
+        //  24: x = shown as painted (1: the sky's colours are what the screen shows, the tone map and exposure undone),
+        //      y = the exposure bias (High Fidelity's Exposure), z = how much the view adapts (Auto exposure, 0-1)
+        float4 skyLayers[25];
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

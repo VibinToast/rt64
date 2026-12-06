@@ -36,6 +36,12 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION) {
     oPosition = float4(corner * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
 }
 #else
+// Light below zero in a channel, kept up to half the brightest one: a colour deeper than the tone map can make from
+// light alone (a sky shown as painted, HifiSkyPS) needs it to come out as painted. Anything else below zero is dropped.
+float3 taaFloor(float3 c) {
+    return max(c, -0.5f * max(max(c.r, max(c.g, c.b)), 0.0f));
+}
+
 float3 taaSqueeze(float3 c) {
     return c / (1.0f + max(c.r, max(c.g, c.b)));
 }
@@ -71,7 +77,7 @@ float3 taaHistoryAt(float2 uv, float2 size) {
     result += jfgTaaHistory.SampleLevel(gLinearClampClampSampler, float2(tc3.x, tc12.y), 0).rgb * (w3.x * w12.y);
     result += jfgTaaHistory.SampleLevel(gLinearClampClampSampler, float2(tc12.x, tc3.y), 0).rgb * (w12.x * w3.y);
     const float total = (w12.x * w0.y) + (w0.x * w12.y) + (w12.x * w12.y) + (w3.x * w12.y) + (w12.x * w3.y);
-    return max(result / total, 0.0f);
+    return taaFloor(result / total);
 }
 
 float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
@@ -122,7 +128,7 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
             const int2 p = clamp(pixel + int2(x, y), int2(0, 0), int2(width, height) - 1);
-            const float3 c = taaToYCoCg(taaSqueeze(max(jfgWaterPicture.Load(int3(p, 0)).rgb, 0.0f)));
+            const float3 c = taaToYCoCg(taaSqueeze(taaFloor(jfgWaterPicture.Load(int3(p, 0)).rgb)));
             m1 += c;
             m2 += c * c;
             lo = min(lo, c);
@@ -173,12 +179,12 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     // Moving fast, less of the past: it was drawn from farther away and resampling blurs it (0.025 a pixel moved left turning
     // soft; 0.04 follows sooner).
     const float amount = saturate(f.taa2.y + moved * 0.04f);
-    const float3 current = taaToYCoCg(taaSqueeze(max(now.rgb, 0.0f)));
+    const float3 current = taaToYCoCg(taaSqueeze(taaFloor(now.rgb)));
     const float3 blended = lerp(clipped, current, amount);
     if (f.hifi12.y == 41.0f) {
         return float4(saturate(moved), ownMotion ? 1.0f : 0.0f, (outside > 1.0f) ? 0.5f : 0.0f, 1.0f);
     }
 
-    return float4(taaUnsqueeze(saturate(taaFromYCoCg(blended))), 1.0f);
+    return float4(taaUnsqueeze(taaFloor(saturate(taaFromYCoCg(blended)) + min(taaFromYCoCg(blended), 0.0f))), 1.0f);
 }
 #endif

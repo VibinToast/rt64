@@ -32,7 +32,13 @@ float4 PSMain(in float4 pos : SV_POSITION) : SV_TARGET {
     uint width, height;
     jfgWaterPicture.GetDimensions(width, height);
     const int2 pixel = clamp(int2(pos.xy), int2(0, 0), int2(width, height) - 1);
-    const float4 air = jfgAirAt(float2(pixel) + 0.5f, float2(width, height), jfgWaterPicture.Load(int3(pixel, 0)).a, f);
+    const float distanceAlong = jfgWaterPicture.Load(int3(pixel, 0)).a;
+    // A sky shown as painted (HifiSkyPS) is what the screen shows: no air over it (only over what is drawn).
+    if ((f.skyLayers[24].x > 0.5f) && (distanceAlong > JFG_PICTURE_NOTHING * 0.8f)) {
+        return float4(0.0f, 0.0f, 0.0f, 1.0f);
+    }
+
+    const float4 air = jfgAirAt(float2(pixel) + 0.5f, float2(width, height), distanceAlong, f);
     if ((f.hifi18.z == 1.0f) || (f.hifi18.z == 3.0f) || (f.hifi18.z == 4.0f)) { // JFG_HIFI_AIR_DEBUG=1: only the light the air adds (3: the sun's part, from JfgFogCS)
         return float4(air.rgb, 0.0f);
     }

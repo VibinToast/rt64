@@ -191,6 +191,7 @@ namespace RT64 {
         uint32_t hifiPictureWidth = 0;
         uint32_t hifiPictureHeight = 0;
         RenderTexture *hifiMeasured = nullptr; // the 1 x 1 target that holds a measurement
+        RenderTexture *hifiExposureBound = nullptr; // ... as bound to the sky (t91)
         std::unique_ptr<RenderTexture> jfgReflectPicture; // the last frame's 3D picture for ray-traced reflections (t76)
         uint32_t jfgReflectWidth = 0, jfgReflectHeight = 0;
         RenderFormat jfgReflectFormat = RenderFormat::UNKNOWN;

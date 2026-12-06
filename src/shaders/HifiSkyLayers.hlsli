@@ -36,6 +36,20 @@ float jfgFbm3(float3 p, int octaves) {
     return sum / total;
 }
 
+// The light that BloomPS's tone map (Stephen Hill's ACES fit) turns into this display colour (linear, 0-1): its matrices
+// inverted and its curve solved per channel. May be a little below zero in a channel, which the tone map needs to give a
+// deep colour back exactly.
+float3 jfgUntonemap(float3 shown) {
+    const float3x3 fromAcesInv = float3x3(0.643038f, 0.311187f, 0.045775f, 0.059269f, 0.931436f, 0.009295f, 0.005962f, 0.063929f, 0.930118f);
+    const float3x3 toAcesInv = float3x3(1.764741f, -0.675778f, -0.088963f, -0.147028f, 1.160252f, -0.013224f, -0.036337f, -0.162436f, 1.198773f);
+    const float3 y = clamp(mul(fromAcesInv, max(shown, 0.0f)), 0.0f, 0.98f);
+    const float3 a = 1.0f - y * 0.983729f;
+    const float3 b = 0.0245786f - y * 0.4329510f;
+    const float3 c = -(0.000090537f + y * 0.238081f);
+    const float3 x = (-b + sqrt(max(b * b - 4.0f * a * c, 0.0f))) / (2.0f * a);
+    return max(mul(toAcesInv, x), -2.0f);
+}
+
 float jfgSmooth01(float x) {
     x = saturate(x);
     return x * x * (3.0f - 2.0f * x);
