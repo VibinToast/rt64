@@ -21,11 +21,35 @@ float3 jfgSunGlow(float3 dir, float3 sun, JfgFrame f) {
     return f.skyGlow.rgb * toward;
 }
 
+// The painted gradient's extra stops (Sky layers page, JfgFrame skyLayers 0 and 1): horizon, low, high, top, each easing into
+// the next. up: 0 at the horizon, 1 overhead.
+float3 jfgSkyStops(float up, JfgFrame f) {
+    const float4 low = f.skyLayers[0];
+    const float4 high = f.skyLayers[1];
+    const float a = up * 1.5707963f;
+    if (a < low.w) {
+        const float x = saturate(a / low.w);
+        return lerp(f.skyHorizon.rgb, low.rgb, x * x * (3.0f - 2.0f * x));
+    }
+
+    if ((high.w > low.w) && (a < high.w)) {
+        const float x = saturate((a - low.w) / (high.w - low.w));
+        return lerp(low.rgb, high.rgb, x * x * (3.0f - 2.0f * x));
+    }
+
+    const float4 from = (high.w > low.w) ? high : low;
+    const float x = saturate((a - from.w) / max(1.5707963f - from.w, 1e-3f));
+    return lerp(from.rgb, f.skyTop.rgb, x * x * (3.0f - 2.0f * x));
+}
+
 float3 jfgPaintedSky(float3 dir, float3 sun, JfgFrame f) {
     const float up = asin(clamp(dir.y, -1.0f, 1.0f)) / 1.5707963f; // 0 at the horizon, 1 overhead, -1 straight down
     const float curve = max(f.skyHazeColor.w, 0.01f);
     float3 color;
-    if (up >= 0.0f) {
+    if ((up >= 0.0f) && (f.skyLayers[0].w > 0.0f)) {
+        color = jfgSkyStops(up, f);
+    }
+    else if (up >= 0.0f) {
         color = lerp(f.skyHorizon.rgb, f.skyTop.rgb, saturate(1.0f - pow(1.0f - up, 1.0f / curve)));
     }
     else {

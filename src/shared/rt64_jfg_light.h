@@ -122,6 +122,18 @@ namespace interop {
         float4 skyGlow;     // rgb = the sun glow's colour x its strength, w = unused
         float4 horizon;     // High Fidelity's horizon blend (JfgAir.hlsli): x = how much (0-1), y = where it starts, z = where it's
                             // full (distance along the view), w = 1 when on
+        // The sky's layers (HifiSkyPS; the Sky layers and Space pages, a sky's own lighting/sky_N.txt). Colours linear, angles radians.
+        //  0, 1: the painted gradient's low and high stops: rgb, w = their height (< 0: none)
+        //  2: the cloud sea: rgb = its sunlit tops, w = how much (0 = none); 3: rgb = its hollows, w = its height (world y)
+        //  4: x = billow size (world units), y = cover (0-1), z = haze distance (world units), w = brightness
+        //  5, 7: ridges far and near: rgb, w = their height; 6, 8: x = peaks round the horizon, y = sharpness, z = haze, w = shape
+        //  9-12, 13-16: two planets, moons or suns: dir xyz, w = angular radius (0 = none); rgb, w = glow; x = lit by the sun (1),
+        //     y = surface (0 smooth, 1 rocky, 2 banded), z = rings (0-1), w = their tilt; rgb = atmosphere rim, w = its strength
+        //  17: x = stars, y = how many, z = galaxy band, w = space (1: no air, black behind)
+        //  18: xyz = the galaxy band's pole, w = its half width; 19: rgb = its colour, w = nebulae
+        //  20: rgb = the nebulae's colour, w = their size; 21: rgb = their second colour, w = their shape
+        //  22: rgb = the wisps' colour, w = how much; 23: x = their scale, y = stretch, z = direction, w = cover + shape x 10
+        float4 skyLayers[24];
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

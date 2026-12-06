@@ -24,6 +24,7 @@ StructuredBuffer<JfgFrame> jfgFrame : register(t70, space0);
 Texture2D<float4> jfgGameSky : register(t90, space0);
 
 #include "JfgSky.hlsli"
+#include "HifiSkyLayers.hlsli"
 
 // The air's and the haze's scattering: the real ones, times the Sky tab's strengths and colours (set in PSMain).
 static const float3 RealBetaR = float3(5.8e-3f, 13.5e-3f, 33.1e-3f);
@@ -84,6 +85,16 @@ float3 atmosphere(float3 dir, float3 sun, float horizon) {
     const float sunUp = saturate(sun.y * 2.5f + 0.15f);
     const float3 single = sumR * BetaR * (0.059683f * (1.0f + c * c)) + sumM * BetaM * phaseHG(c, HazeLean);
     return (single * 20.0f + ambient * 0.7f * sunUp) * 1.0f;
+}
+
+// The sky without its layers: the physical air, the painted gradient over it as much as the Sky tab says.
+float3 baseSky(float3 dir, float3 sun, JfgFrame f) {
+    float3 color = atmosphere(dir, sun, f.hifi6.y) * f.hifi6.x * f.hifi8.rgb;
+    if (f.skyAir.w > 0.0f) {
+        color = lerp(color, jfgPaintedSky(dir, sun, f) * f.hifi6.x, f.skyAir.w);
+    }
+
+    return color;
 }
 
 float cloudDensity(float3 p, float weather, float thickness, JfgFrame f, bool detail) {
@@ -166,19 +177,29 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     BetaM = RealBetaM * f.skyAir.y * f.skyHazeColor.rgb;
     HazeLean = f.skyAir.z;
 
-    float3 color = atmosphere(dir, sun, f.hifi6.y) * f.hifi6.x * f.hifi8.rgb;
-    // The painted sky over it (Godot's procedural sky), as much as the Sky tab says.
-    if (f.skyAir.w > 0.0f) {
-        color = lerp(color, jfgPaintedSky(dir, sun, f) * f.hifi6.x, f.skyAir.w);
+    // The sky's layers (HifiSkyLayers.hlsli). Space: no air at all, black behind its stars, nebulae and planets.
+    const bool space = f.skyLayers[17].w > 0.5f;
+    const float pixel = probe ? (3.1415927f / gConstants.screenScale.y) : (2.0f * tanHalf / gConstants.screenScale.y);
+    float3 color = space ? float3(0.0f, 0.0f, 0.0f) : baseSky(dir, sun, f);
+    float3 horizonColor = 0.0f;
+    if (!space && ((f.skyLayers[5].w > 0.0f) || (f.skyLayers[7].w > 0.0f) || ((f.skyLayers[2].w > 0.0f) && (dir.y < 0.0f)))) {
+        horizonColor = baseSky(normalize(float3(dir.x, 0.0f, dir.z) + float3(0.0f, 0.0f, 1e-5f)), sun, f);
     }
-    const float night = saturate(-sun.y * 5.0f + 0.3f);
+
+    const float aboveGround = space ? 1.0f : saturate(dir.y * 8.0f + 0.2f);
+    color += skySpace(dir, pixel, color, probe, f) * aboveGround;
+    const float night = space ? 0.0f : saturate(-sun.y * 5.0f + 0.3f);
     if (night > 0.0f) {
-        const float3 cell = floor(dir * 170.0f);
-        const float star = jfgHash3(cell);
-        color += step(0.992f, star) * jfgHash3(cell + 7.0f) * 1.5f * night * saturate(dir.y * 6.0f);
+        if (!probe) {
+            color += (skyStars(dir, 150.0f, 0.012f, pixel, 0.0f) + skyStars(dir, 340.0f, 0.006f, pixel, 41.0f) * 0.5f) * night * saturate(dir.y * 6.0f);
+        }
+
         const float moon = dot(dir, -sun);
         color += float3(0.75f, 0.8f, 0.9f) * smoothstep(0.99945f, 0.9996f, moon) * 1.6f * night;
     }
+
+    skyBody(dir, sun, 13, pixel, f, color);
+    skyBody(dir, sun, 9, pixel, f, color);
 
     // The sun's disc, darker towards its limb, and not through the ground's haze.
     if ((c > SunEdge) && (dir.y > 0.0f) && !probe) {
@@ -187,8 +208,13 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         color += float3(1.0f, 0.93f, 0.82f) * 45.0f * f.hifi7.z * limb * saturate(sun.y * 6.0f);
     }
 
+    // Wisps of high cloud, in front of the sun, the stars and the planets.
+    if (!space) {
+        skyWisps(dir, pixel, f, color);
+    }
+
     // Clouds: from where the view enters the layer to where it leaves, near ones first.
-    if ((f.hifi4.y > 0.0f) && (dir.y > 0.02f)) {
+    if (!space && (f.hifi4.y > 0.0f) && (dir.y > 0.02f)) {
         const float thickness = f.hifi4.z;
         const float start = (f.hifi6.z - camera.y) / dir.y;
         const float end = (f.hifi6.z + thickness - camera.y) / dir.y;
@@ -234,5 +260,9 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
         color = lerp(color, color * transmittance + scattered, haze);
     }
 
+    // Below: the cloud sea; round the horizon: the ridges, far then near, standing in it.
+    skyCloudSea(dir, sun, camera, pixel, horizonColor, f, color);
+    skyRidge(dir, sun, 5, pixel, horizonColor, f, color);
+    skyRidge(dir, sun, 7, pixel, horizonColor, f, color);
     return float4(min(color, 60.0f), 1.0f);
 }

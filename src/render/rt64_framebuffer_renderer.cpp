@@ -160,6 +160,7 @@ std::atomic<float> rt64_jfg_hifi_sky_look[28] = {
     1.0f, 1.0f, 0.76f, 0.0f,  1.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f, 1.0f, 0.15f,  0.12f, 0.18f, 0.27f, 0.5236f,
     0.38f, 0.39f, 0.41f, 0.15f,  0.035f, 0.024f, 0.014f, 0.0f,  1.0f, 1.0f, 1.0f, 0.0f };
 std::atomic<int> rt64_jfg_hifi_sky_on{ 1 };
+std::atomic<float> rt64_jfg_hifi_sky_layers[96] = {}; // JFG PORT: the sky's layers (JfgFrame skyLayers, 4 floats each)
 std::atomic<float> rt64_jfg_hifi_clouds{ 0.45f };
 std::atomic<float> rt64_jfg_hifi_cloud_thickness{ 2800.0f };
 std::atomic<float> rt64_jfg_hifi_wind{ 60.0f };
@@ -4389,6 +4390,10 @@ namespace RT64 {
             // the renderer sets up more frames than the sky is drawn in (in-between frames, a picture's several targets), and
             // the water flashed between the sky's mirror and the sky light many times a second.
             frame.skyGlow.w = ((hifiSkyProbe != nullptr) && (hifiSkyProbeFrame != 0) && ((jfgFrame - hifiSkyProbeFrame) <= 8U)) ? 1.0f : 0.0f;
+            for (int i = 0; i < 24; i++) {
+                frame.skyLayers[i] = { rt64_jfg_hifi_sky_layers[i * 4].load(std::memory_order_relaxed), rt64_jfg_hifi_sky_layers[i * 4 + 1].load(std::memory_order_relaxed),
+                    rt64_jfg_hifi_sky_layers[i * 4 + 2].load(std::memory_order_relaxed), rt64_jfg_hifi_sky_layers[i * 4 + 3].load(std::memory_order_relaxed) };
+            }
         }
         frame.hifi4 = { hifiTime, hifiCoverage, rt64_jfg_hifi_cloud_thickness.load(std::memory_order_relaxed), rt64_jfg_hifi_wind.load(std::memory_order_relaxed) };
         frame.hifi5 = { std::cos(hifiWindDir), std::sin(hifiWindDir), hifiSkyOn ? 1.0f : 0.0f, rt64_jfg_hifi_cloud_shadows.load(std::memory_order_relaxed) };
