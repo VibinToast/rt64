@@ -2031,8 +2031,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     blInputs.blendColor = instanceRDPParams[instanceIndex].blendColor;
     blInputs.fogColor = instanceRDPParams[instanceIndex].fogColor;
     blInputs.shadeAlpha = shadeColor.a;
-    // JFG PORT: High Fidelity's air takes the place of the game's fog (its fog cycle blends the fog colour by the shade's alpha).
-    if (((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && (jfgFrame[0].hifi17.w > 0.5f) && (jfgFrame[0].hifi18.w > 0.5f) && Blender::usesStandardFogCycle(otherMode)) {
+    // JFG PORT: High Fidelity's air takes the place of the game's fog (its fog cycle blends the fog colour by the shade's alpha),
+    // and with the air off there is none: the game's fog, a flat colour at the game's own brightness, laid a pale wash over
+    // everything far off under High Fidelity's light (the owner turned the Air off and the islands went lavender; so did a
+    // level started on Low before its air could run).
+    if (((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && Blender::usesStandardFogCycle(otherMode)) {
         blInputs.shadeAlpha = 0.0f;
     }
     resultColor = Blender::run(otherMode, rp.flags, blInputs, combinerColor, false);

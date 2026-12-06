@@ -147,7 +147,8 @@ std::atomic<float> rt64_jfg_hifi_lens[5] = { 0.4f, 0.7f, 0.4f, 1.0f, 0.6f }; // 
 std::atomic<float> rt64_jfg_hifi_taa[3] = { 1.0f, 0.1f, 0.3f }; // JFG PORT: High Fidelity's temporal anti-aliasing: on, how much of each new frame goes in, sharpening
 std::atomic<float> rt64_jfg_hifi_rain[10] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_air[7] = { 1.0f, 1.0f, 350.0f, 1.0f, 0.55f, 4000.0f, 0.3f };
-std::atomic<float> rt64_jfg_hifi_horizon[3] = { 0.7f, 2000.0f, 10000.0f }; // JFG PORT: High Fidelity's horizon blend: how much, where it starts, where it's full
+std::atomic<float> rt64_jfg_hifi_horizon[3] = { 0.7f, 2000.0f, 10000.0f };
+std::atomic<float> rt64_jfg_hifi_air_own[5] = { 0.0f, 0.78f, 0.78f, 0.82f, 0.0f }; // JFG PORT: High Fidelity's air: its own colour on, that colour (0-1), extra thickness (1: half the view gone at 1500 units) // JFG PORT: High Fidelity's horizon blend: how much, where it starts, where it's full
 std::atomic<float> rt64_jfg_level_fog[6] = { 0.0f, 0.0f, 0.6f, 0.65f, 0.7f, 0.0f };
 std::atomic<float> rt64_jfg_hifi_air_ground{ 0.0f };
 std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
@@ -4365,11 +4366,16 @@ namespace RT64 {
             static const char *const hifiAirDebugEnv = getenv("JFG_HIFI_AIR_DEBUG");
             const bool airOn = (airParam(0) > 0.5f) && ((hifiAirEnv == nullptr) || (atoi(hifiAirEnv) != 0)) &&
                 (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0);
+            // ... and air of its own on top, whatever the level's fog (Extra air: 100 % = half the view gone at 1500 units).
+            const float extraDensity = std::max(rt64_jfg_hifi_air_own[4].load(std::memory_order_relaxed), 0.0f) * (0.693f / 1500.0f);
             frame.hifi15 = { airOn ? 1.0f : 0.0f, baseDensity * airParam(1), std::max(airParam(2), 10.0f), rt64_jfg_hifi_air_ground.load(std::memory_order_relaxed) };
             auto fogLinear = [](float c) { return powf(std::clamp(c, 0.0f, 1.0f), 2.2f); };
-            frame.hifi16 = { fogLinear(rt64_jfg_level_fog[2].load(std::memory_order_relaxed)), fogLinear(rt64_jfg_level_fog[3].load(std::memory_order_relaxed)),
-                fogLinear(rt64_jfg_level_fog[4].load(std::memory_order_relaxed)), airParam(3) };
-            frame.hifi17 = { std::clamp(airParam(4), 0.0f, 0.9f), reach, airParam(6), airOn ? 1.0f : 0.0f };
+            // Its colour: the level's fog's, or the Air tab's own.
+            const bool ownColour = rt64_jfg_hifi_air_own[0].load(std::memory_order_relaxed) > 0.5f;
+            frame.hifi16 = { fogLinear(ownColour ? rt64_jfg_hifi_air_own[1].load(std::memory_order_relaxed) : rt64_jfg_level_fog[2].load(std::memory_order_relaxed)),
+                fogLinear(ownColour ? rt64_jfg_hifi_air_own[2].load(std::memory_order_relaxed) : rt64_jfg_level_fog[3].load(std::memory_order_relaxed)),
+                fogLinear(ownColour ? rt64_jfg_hifi_air_own[3].load(std::memory_order_relaxed) : rt64_jfg_level_fog[4].load(std::memory_order_relaxed)), airParam(3) };
+            frame.hifi17 = { std::clamp(airParam(4), 0.0f, 0.9f), reach, extraDensity, airOn ? 1.0f : 0.0f }; // z: the extra air, as thick at every height
             frame.hifi18 = { levelFog ? fogStart : 0.0f, levelFog ? fogEnd : 0.0f, (hifiAirDebugEnv != nullptr) ? float(atof(hifiAirDebugEnv)) : 0.0f, 0.0f };
             // The horizon blend (JfgAir.hlsli): with the air on, as the air itself.
             const float horizonAmount = rt64_jfg_hifi_horizon[0].load(std::memory_order_relaxed);

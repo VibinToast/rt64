@@ -99,7 +99,9 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         const float middle = airSliceDistance(float(z) + 0.5f, farDistance);
         const float3 p = eye + worldRay * middle;
         const float thickness = (end - start) * rayLength;
-        const float density = f.hifi15.y * exp(-max(p.y - f.hifi15.w, 0.0f) / f.hifi15.z);
+        // ... plus the Air tab's extra air (hifi17.z), as thick at every height: thinning from the level's lowest ground, far
+        // under a sea, it hardly showed where the level is.
+        const float density = f.hifi15.y * exp(-max(p.y - f.hifi15.w, 0.0f) / f.hifi15.z) + f.hifi17.z;
         float3 light = ambient;
         if (sunOn) {
             float sun = jfgCloudLit(p, f);
