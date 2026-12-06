@@ -2197,7 +2197,9 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
                 ray.Origin = vertexWorldPos.xyz + jfgFlatNormal * 2.0f;
                 ray.Direction = float3(0.0f, 1.0f, 0.0f);
                 ray.TMin = 0.5f;
-                ray.TMax = 1500.0f;
+                // Cover within 500 units, as HifiRain.hlsl's RAIN_SHELTER: higher is the sky's (some levels close the sky over
+                // with a solid lid of mist, one about 950 units over its ground, and it rains under it).
+                ray.TMax = 500.0f;
                 RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> query;
                 query.TraceRayInline(jfgScene, RAY_FLAG_NONE, 0xFF, ray);
                 query.Proceed();
