@@ -147,6 +147,7 @@ std::atomic<float> rt64_jfg_hifi_lens[5] = { 0.4f, 0.7f, 0.4f, 1.0f, 0.6f }; // 
 std::atomic<float> rt64_jfg_hifi_taa[3] = { 1.0f, 0.1f, 0.3f }; // JFG PORT: High Fidelity's temporal anti-aliasing: on, how much of each new frame goes in, sharpening
 std::atomic<float> rt64_jfg_hifi_rain[10] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_air[7] = { 1.0f, 1.0f, 350.0f, 1.0f, 0.55f, 4000.0f, 0.3f };
+std::atomic<float> rt64_jfg_hifi_horizon[3] = { 0.7f, 2000.0f, 10000.0f }; // JFG PORT: High Fidelity's horizon blend: how much, where it starts, where it's full
 std::atomic<float> rt64_jfg_level_fog[6] = { 0.0f, 0.0f, 0.6f, 0.65f, 0.7f, 0.0f };
 std::atomic<float> rt64_jfg_hifi_air_ground{ 0.0f };
 std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
@@ -4370,6 +4371,10 @@ namespace RT64 {
                 fogLinear(rt64_jfg_level_fog[4].load(std::memory_order_relaxed)), airParam(3) };
             frame.hifi17 = { std::clamp(airParam(4), 0.0f, 0.9f), reach, airParam(6), airOn ? 1.0f : 0.0f };
             frame.hifi18 = { levelFog ? fogStart : 0.0f, levelFog ? fogEnd : 0.0f, (hifiAirDebugEnv != nullptr) ? float(atof(hifiAirDebugEnv)) : 0.0f, 0.0f };
+            // The horizon blend (JfgAir.hlsli): with the air on, as the air itself.
+            const float horizonAmount = rt64_jfg_hifi_horizon[0].load(std::memory_order_relaxed);
+            frame.horizon = { horizonAmount, rt64_jfg_hifi_horizon[1].load(std::memory_order_relaxed), rt64_jfg_hifi_horizon[2].load(std::memory_order_relaxed),
+                (airOn && (horizonAmount > 0.0f)) ? 1.0f : 0.0f };
         }
         if (hifiSkyOn) {
             // The sky light takes its colour from this sky: blue by day, grey under cloud, dim as the sun goes down.

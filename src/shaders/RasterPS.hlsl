@@ -69,6 +69,7 @@ float jfgMapLod(float2 duvdx, float2 duvdy, GPUTile base, uint index, RDPTile rd
 // JFG PORT: the scene under High Fidelity's water, each pixel's distance in alpha (FramebufferRenderer submitHifiWaterPicture).
 Texture2D<float4> jfgWaterPicture : register(t82, space0);
 Texture2D<float4> jfgSkyProbe : register(t89, space0); // JFG PORT: High Fidelity's sky as drawn, all round (skyGlow.w = 1 when it holds this view's)
+#define JFG_SKY_PROBE_DECLARED
 StructuredBuffer<float4> jfgFog : register(t83, space0); // JFG PORT: High Fidelity's air (JfgAir.hlsli)
 StructuredBuffer<float4> jfgRipples : register(t85, space0); // JFG PORT: what disturbed High Fidelity's water lately (rt64_jfg_light.h)
 

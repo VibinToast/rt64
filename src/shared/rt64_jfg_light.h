@@ -120,6 +120,8 @@ namespace interop {
         float4 skyGround;   // rgb = the colour below the horizon, w = the level draws ground without any depth (1; a river's bed:
                             // RasterPS jfgHifiWater without ray tracing)
         float4 skyGlow;     // rgb = the sun glow's colour x its strength, w = unused
+        float4 horizon;     // High Fidelity's horizon blend (JfgAir.hlsli): x = how much (0-1), y = where it starts, z = where it's
+                            // full (distance along the view), w = 1 when on
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six
