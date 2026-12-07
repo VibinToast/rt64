@@ -3707,8 +3707,18 @@ namespace RT64 {
                             const float ax = t.x[1] - t.x[0], ay = t.y[1] - t.y[0], az = t.z[1] - t.z[0];
                             const float bx = t.x[2] - t.x[0], by = t.y[2] - t.y[0], bz = t.z[2] - t.z[0];
                             const float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-                            if ((ny * ny) > (0.49f * (nx * nx + ny * ny + nz * nz))) {
+                            if ((ny * ny) > (0.9025f * (nx * nx + ny * ny + nz * nz))) { // RasterPS JfgWaterUp, 0.95 squared
                                 jfgWaterTriangles.emplace_back(t);
+                                static const bool logTilt = getenv("RT64_JFG_DEBUG_WATERTILT") != nullptr; // how far up each kind of sheet taken for water faces
+                                if (logTilt) {
+                                    static std::unordered_set<uint64_t> loggedTilt;
+                                    const float up = std::abs(ny) / std::sqrt(nx * nx + ny * ny + nz * nz);
+                                    const uint64_t k = (uint64_t(call.callDesc.triangleCount) << 40) ^ (uint64_t(call.shaderDesc.colorCombiner.L) << 8) ^ uint64_t(up * 100.0f);
+                                    if (loggedTilt.insert(k).second) {
+                                        fprintf(stderr, "[RT64 JFG] water tilt: up %.3f, %u tris, blender %04X, cc %08X %08X, y %.0f\n", up, call.callDesc.triangleCount,
+                                            call.shaderDesc.otherMode.blenderInputs(), call.shaderDesc.colorCombiner.L, call.shaderDesc.colorCombiner.H, t.y[0]);
+                                    }
+                                }
                             }
                         }
                     }
@@ -3722,13 +3732,15 @@ namespace RT64 {
         // wrong for the flat pictures a blast, smoke or a glow are made of, which stand for a cloud of it and reach under
         // the surface only as pictures: a rocket's blast on the sea came out cut in two along a line across the screen, the
         // lower part a hard bright patch (its stronger half written as if solid, so the water over it took nothing from it).
-        auto jfgUnderSheet = [&](const GameCall &call) {
+        // jfgWaterOverCall: the water's height over a draw's middle (-FLT_MAX where there is none), and the draw's lowest and
+        // highest point in the world.
+        auto jfgWaterOverCall = [&](const GameCall &call, float &bottom, float &top) -> float {
             float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
             const size_t start = call.meshDesc.faceIndicesStart;
             for (size_t f = start; (f < (start + size_t(call.callDesc.triangleCount) * 3)) && (f < drawData.faceIndices.size()); f++) {
                 const size_t index = drawData.faceIndices[f];
                 if (((index * 3 + 2) >= drawData.posFloats.size()) || (index >= drawData.worldIndices.size()) || (drawData.worldIndices[index] >= drawData.worldTransforms.size())) {
-                    return false;
+                    return -FLT_MAX;
                 }
 
                 // Into the world (rows: world = x r0 + y r1 + z r2 + r3).
@@ -3742,7 +3754,7 @@ namespace RT64 {
             }
 
             if (lo[0] > hi[0]) {
-                return false;
+                return -FLT_MAX;
             }
 
             const float px = (lo[0] + hi[0]) * 0.5f, pz = (lo[2] + hi[2]) * 0.5f;
@@ -3760,7 +3772,15 @@ namespace RT64 {
                 }
             }
 
-            return hi[1] < (waterY + 2.0f);
+            bottom = lo[1];
+            top = hi[1];
+            return waterY;
+        };
+
+        auto jfgUnderSheet = [&](const GameCall &call) {
+            float bottom = 0.0f, top = 0.0f;
+            const float waterY = jfgWaterOverCall(call, bottom, top);
+            return (waterY > -FLT_MAX) && (top < (waterY + 2.0f));
         };
 
         auto jfgPanelSky = [&](const GameCall &call) {
@@ -4059,10 +4079,22 @@ namespace RT64 {
 
                             // Ground the level draws without any depth (level 47's river bed): the scene's copy has it at the
                             // sky's distance, which High Fidelity's water has to know where it has no rays to ask (RasterPS).
+                            // Only ground that lies under the water: level 92 draws pieces of its far scenery without depth
+                            // too, and its pool (a hole to the sky under a mirror) read as a pale, shallow bed on Low.
                             if (call.callDesc.jfgLevel && !jfgBeforeLevel && (proj.type == Projection::Type::Perspective) && (call.callDesc.triangleCount > 0) &&
                                 !call.shaderDesc.otherMode.zCmp() && !call.shaderDesc.otherMode.zUpd())
                             {
-                                jfgNoDepthGround = true;
+                                float bottom = 0.0f, top = 0.0f;
+                                const float waterY = jfgWaterOverCall(call, bottom, top);
+                                const bool underWater = (waterY > -FLT_MAX) && (bottom < waterY);
+                                jfgNoDepthGround = jfgNoDepthGround || underWater;
+                                static const bool logNoDepth = getenv("RT64_JFG_DEBUG_NODEPTH") != nullptr;
+                                static std::unordered_set<uint64_t> logged;
+                                const uint64_t logKey = (uint64_t(call.callDesc.triangleCount) << 32) ^ uint64_t(call.shaderDesc.otherMode.L) ^ (uint64_t(call.shaderDesc.otherMode.H) << 16);
+                                if (logNoDepth && logged.insert(logKey).second) {
+                                    fprintf(stderr, "[RT64 JFG] no-depth draw: %u triangles, blender %04X, y %.0f..%.0f, water over it %.0f, under water %d\n",
+                                        call.callDesc.triangleCount, call.shaderDesc.otherMode.blenderInputs(), bottom, top, (waterY > -FLT_MAX) ? waterY : -99999.0f, underWater ? 1 : 0);
+                                }
                             }
 
                             if (!jfgBeforeLevel && !triangles.vertexTestZ && shadowWorld && (shadowEnd > shadowStart) && (shadowEnd <= drawData.faceIndices.size())) {

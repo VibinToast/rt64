@@ -629,6 +629,10 @@ static float jfgPomSun = 1.0f; // parallax: how much of the sun the surface's ow
 static float3 jfgLightLinear = float3(0.0f, 0.0f, 0.0f); // High Fidelity: light added to the surface, unclamped and linear
 static float3 jfgShadeHue = float3(1.0f, 1.0f, 1.0f); // ... and the hue of its vertex colours, which it multiplies
 static float jfgProbeShare = 0.0f; // ... and how much of its sky light the probes gave
+// JFG PORT: how far up a see-through sheet of the level faces to be taken for water: within 18 degrees. The game's water lies
+// level (its rivers 0.98 and up); at 0.7 (45 degrees) the slanting light shafts of level 92's landing pad passed for water
+// and came out as dark panes of it (2026-12-06). rt64_framebuffer_renderer.cpp's jfgWaterTriangles go by the same.
+static const float JfgWaterUp = 0.95f;
 
 // JFG PORT: a light's shine (Blinn-Phong) on a surface facing nb, seen from the camera; shine = strength x how shiny
 // the texture is there. High Fidelity: GGX (height-correlated Smith, Schlick's Fresnel).
@@ -1560,7 +1564,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // straight up, a mirror past that): the game's own sheet over it is left out.
     if ((jfgFrame[0].hifi21.z > 0.5f) && ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) &&
         (jfgFrame[0].hifi9.x > 0.5f) && (vertexWorldPos.w > 0.5f) && Blender::usesAlphaBlend(otherMode) && (otherMode.zMode() == ZMODE_XLU) && !otherMode.zUpd() &&
-        (jfgFlatNormal.y < -0.7f)) {
+        (jfgFlatNormal.y < -JfgWaterUp)) {
         return false;
     }
 
@@ -1854,6 +1858,12 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // The level: its own colours are its ambient (and hold its torches' painted glow), the frame's lights and the
     // directional light are added. Facing (padding.z): how much a surface turned away from a light gets less of it,
     // which the game never does; the surface detail tilts each light whatever facing is set to.
+    // (Except where the level is see-through, after the combiner below.)
+    const bool jfgGroundLayer = (otherMode.zMode() == ZMODE_DEC) || ((jfgFlatNormal.y > JfgWaterUp) && Blender::usesAlphaBlend(otherMode) &&
+        (otherMode.zMode() == ZMODE_XLU) && !otherMode.zUpd()); // decals, water
+    const bool jfgGlowCandidate = ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && (vertexWorldPos.w > 0.5f) && !jfgGroundLayer &&
+        (otherMode.alphaCompare() == G_AC_NONE);
+    const float4 jfgGameShade = shadeColor;
     if (((gConstants.padding.x & RASTER_JFG_LEVEL) || jfgUnlitObject) && (vertexWorldPos.w > 0.5f)) {
         const float facing = saturate(asfloat(gConstants.padding.z));
         const uint lightCount = gConstants.padding.y & 0xFFFF;
@@ -1988,6 +1998,20 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     ccInputs.K4 = (instanceRDPParams[instanceIndex].convertK[4] / 255.0f);
     ccInputs.K5 = (instanceRDPParams[instanceIndex].convertK[5] / 255.0f);
     colorCombiner.run(ccInputs, combinerColor, alphaCompareValue);
+    // JFG PORT: the level where it is see-through (light shafts, mist, waterfalls): its colours are its light, as the game draws
+    // them, as with an object's glows and flames. Lit like the level, the pad lights' bright shafts in level 92 came out as
+    // dark, hard-edged panes (2026-12-06). They write depth and slant enough to pass for flat, so it goes by how see-through
+    // the pixel is. Not water or a layer on the ground (they stay lit like the ground), not cut-out textures (leaves), whose
+    // edges would show as bright rims.
+    const float jfgCombinerAlpha = combinerColor.a;
+    const bool jfgGlowHere = jfgGlowCandidate && (combinerColor.a < 0.9f);
+    if (jfgGlowHere) {
+        ccInputs.shadeColor = jfgGameShade;
+        colorCombiner.run(ccInputs, combinerColor, alphaCompareValue);
+        shadeColor = jfgGameShade;
+        jfgLightLinear = float3(0.0f, 0.0f, 0.0f);
+        jfgSpecular = float3(0.0f, 0.0f, 0.0f);
+    }
     // JFG PORT: High Fidelity: what the added light multiplies: the same combiner with the shade's hue alone.
     float3 jfgAlbedo = float3(0.0f, 0.0f, 0.0f);
     if ((gConstants.padding.x & RASTER_JFG_LINEAR) && any(jfgLightLinear > 0.0f)) {
@@ -2051,7 +2075,9 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // and with the air off there is none: the game's fog, a flat colour at the game's own brightness, laid a pale wash over
     // everything far off under High Fidelity's light (the owner turned the Air off and the islands went lavender; so did a
     // level started on Low before its air could run).
-    if (((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && Blender::usesStandardFogCycle(otherMode)) {
+    // The level's see-through glows (above) keep it: the game's light shafts are pale with it, and faded to nearly nothing
+    // without (level 92's landing pad).
+    if (((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && Blender::usesStandardFogCycle(otherMode) && !jfgGlowHere) {
         blInputs.shadeAlpha = 0.0f;
     }
     resultColor = Blender::run(otherMode, rp.flags, blInputs, combinerColor, false);
@@ -2072,7 +2098,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // see-through each texel is: the game's water textures have opaque foam in them, which stayed as white patches of the old
     // water swapping about on the new.
     const bool jfgHifiWaterHere = ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && (jfgFrame[0].hifi9.x > 0.5f) &&
-        (vertexWorldPos.w > 0.5f) && Blender::usesAlphaBlend(otherMode) && (otherMode.zMode() == ZMODE_XLU) && !otherMode.zUpd() && (jfgFlatNormal.y > 0.7f);
+        (vertexWorldPos.w > 0.5f) && Blender::usesAlphaBlend(otherMode) && (otherMode.zMode() == ZMODE_XLU) && !otherMode.zUpd() && (jfgFlatNormal.y > JfgWaterUp);
 #ifdef JFG_RAY_QUERY
     // JFG PORT: ray-traced reflections: on surfaces with a specular map (its strength, Schlick's Fresnel from 4 %) and on
     // water (the level's see-through surfaces facing up, Fresnel from 2 %, made more opaque where they reflect).
@@ -2089,7 +2115,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         // Water: blended, drawn as a see-through surface (the N64's translucent depth mode; ground layers blended on as
         // decals don't count), actually see-through here, and facing up.
         const bool water = ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && Blender::usesAlphaBlend(otherMode) && (otherMode.zMode() == ZMODE_XLU) &&
-            (resultColor.a < 0.9f) && (rn.y > 0.7f);
+            (resultColor.a < 0.9f) && (rn.y > JfgWaterUp);
         float waterAmount = 0.0f;
         if (water && (rf.reflect.y > 0.0f) && !jfgHifiWaterHere) {
             waterAmount = saturate(rf.reflect.y * (0.02f + 0.98f * schlick));
@@ -2269,7 +2295,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
 
         if ((jfgFrame[0].hifi12.y > 10.5f) && (jfgFrame[0].hifi12.y < 11.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd()) {
-            resultColor.rgb = jfgHifiWaterHere ? float3(0.0f, saturate((jfgFlatNormal.y - 0.7f) / 0.3f) * 0.3f + 0.05f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f) : float3(0.3f, 0.0f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f);
+            resultColor.rgb = jfgHifiWaterHere ? float3(0.0f, saturate((jfgFlatNormal.y - JfgWaterUp) / (1.0f - JfgWaterUp)) * 0.3f + 0.05f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f) : float3(0.3f, 0.0f, (otherMode.zMode() == ZMODE_XLU) ? 0.0f : 0.3f);
             resultAlpha.a = 1.0f;
         }
         else if ((jfgFrame[0].hifi12.y > 11.5f) && (jfgFrame[0].hifi12.y < 12.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd()) {
@@ -2278,6 +2304,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             const uint zm = otherMode.zMode();
             resultColor.rgb = ((zm == ZMODE_OPA) ? float3(0.3f, 0.0f, 0.0f) : ((zm == ZMODE_INTER) ? float3(0.0f, 0.3f, 0.0f) : ((zm == ZMODE_XLU) ? float3(0.0f, 0.0f, 0.3f) : float3(0.3f, 0.3f, 0.0f)))) *
                 (otherMode.zCmp() ? 1.0f : 0.4f);
+            resultAlpha.a = 1.0f;
+        }
+        else if ((jfgFrame[0].hifi12.y > 12.5f) && (jfgFrame[0].hifi12.y < 13.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0)) {
+            // JFG_HIFI_WATER_DEBUG=13: what keeps the level's see-through parts in the game's own colours: red where the pixel is
+            // see-through (the combiner's alpha under 0.9), green where it isn't water or a layer on the ground, blue where it
+            // isn't cut out (no alpha compare); grey where all three hold, so it is drawn unlit.
+            resultColor.rgb = float3((jfgCombinerAlpha < 0.9f) ? 0.5f : 0.0f, !jfgGroundLayer ? 0.5f : 0.0f, (otherMode.alphaCompare() == G_AC_NONE) ? 0.5f : 0.0f);
             resultAlpha.a = 1.0f;
         }
         else if (jfgHifiWaterHere) {
