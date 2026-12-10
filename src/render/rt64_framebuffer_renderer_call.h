@@ -55,6 +55,7 @@ namespace RT64 {
                 bool jfgSky; // JFG PORT: the game's sky dome, replaced by High Fidelity's sky
                 bool jfgGameSky; // JFG PORT: ... or kept (Keep the game's sky): High Fidelity's sky is then made from it
                 bool jfgUnlit; // JFG PORT: a solid 3D draw outside the level through the level's camera (RASTER_JFG_UNLIT)
+                bool jfgShaft; // JFG PORT: one of the game's painted light shafts (rt64_jfg_shaft_textures): RASTER_JFG_SHAFT
                 bool jfgUnderSheet; // JFG PORT: a see-through draw that may lie under High Fidelity's water: gets its two turns (drawOrder)
             } triangles;
 

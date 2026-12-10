@@ -25,6 +25,7 @@
 #define RASTER_JFG_FAINT        0x800 // ... of the turn before: only what is less than half there
 #define RASTER_JFG_MOTION       0x1000 // High Fidelity's anti-aliasing: a character's or object's draw writes how far each of its
                                        // pixels moved since the last frame (jfgMotion, RasterMotion in RasterPS)
+#define RASTER_JFG_SHAFT        0x2000 // High Fidelity: one of the game's painted light shafts (the port's list): fainter (JfgFrame giOrigin.w)
 // padding.x bits 16-23: how dark the shadows of characters and objects are (0-255).
 // padding.x bits 24-31: the level's ambient, a scale on its own colours (128 = as the game, 0-255 = 0 to ~2).
 // padding.y: the frame's lights (low 16 bits) and shadow casters (high 16 bits) for the level lighting.

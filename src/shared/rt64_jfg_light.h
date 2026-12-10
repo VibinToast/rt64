@@ -68,7 +68,7 @@ namespace interop {
                                // space as OpenGL's, looking down -z), placed on in-between frames (SsaoPS ray-traced AO)
         float4 gi;          // ray-traced indirect light (JfgProbes.hlsli): x = strength, y = probe spacing (world units),
                             // z = how much of a probe's light is kept each frame (0-1), w = on (1)
-        float4 giOrigin;    // xyz = the probe grid's first cell (the camera's cell minus half the grid), w = unused
+        float4 giOrigin;    // xyz = the probe grid's first cell (the camera's cell minus half the grid), w = High Fidelity's light shafts' opacity (RASTER_JFG_SHAFT)
         float4 sky;         // rgb = the sky's colour, w = its strength, for the probes' rays that get out (sky light)
         float4 reflect;     // ray-traced reflections: x = on shiny surfaces (specular maps; 0 = off), y = on water (0 = off),
                             // z = the level camera's tan(half the vertical field of view), w = the last picture is there (1)

@@ -767,6 +767,29 @@ float4 jfgNearFire(float3 p, JfgFrame f, out float flicker) {
     return nearest;
 }
 
+// How bright High Fidelity's fires' light is now around p, against its average (1): the light the probes gathered is averaged over
+// many frames, so near a fire it would stay still while the fire's own light swings; it takes the same swing, fading out with
+// distance (2026-12-10: the fire's light on a campfire room's walls looked still). The light's swing is 0.35 / 0.45 of the
+// flames' (FramebufferRenderer: lightFlicker against flicker).
+float jfgFireLightNow(float3 p, JfgFrame f) {
+    float k = 1.0f;
+    for (uint i = 0; i < 8; i++) {
+        if (float(i) >= f.hifi13.x) {
+            break;
+        }
+
+        const float4 fire = f.fires[i];
+        const float reach = max(fire.w * 6.0f, 500.0f);
+        const float w = saturate(1.0f - distance(p, fire.xyz + float3(0.0f, fire.w * 0.5f, 0.0f)) / reach);
+        const float4 row = f.fireFlicker[i / 4];
+        const uint c = i % 4;
+        const float flame = (c == 0) ? row.x : ((c == 1) ? row.y : ((c == 2) ? row.z : row.w));
+        k *= lerp(1.0f, 1.0f + (flame - 1.0f) * (0.35f / 0.45f), w);
+    }
+
+    return k;
+}
+
 // Smooth noise in 3D, from two layers of the 2D noise.
 float jfgFireNoise(float3 p) {
     const float y = floor(p.y);
@@ -1969,7 +1992,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 #ifdef JFG_RAY_QUERY
         if (gConstants.padding.x & RASTER_JFG_LINEAR) {
             jfgProbeShare = jfgProbeCoverage(vertexWorldPos.xyz, jfgF) * jfgF.gi.w;
-            jfgLightLinear += jfgProbeIrradiance(vertexWorldPos.xyz, jfgNormal, jfgF) * jfgF.gi.x * jfgProbeShare; // the probes hold linear light then
+            jfgLightLinear += jfgProbeIrradiance(vertexWorldPos.xyz, jfgNormal, jfgF) * jfgF.gi.x * jfgProbeShare * jfgFireLightNow(vertexWorldPos.xyz, jfgF); // the probes hold linear light then
         }
         else {
             added += jfgProbeIrradiance(vertexWorldPos.xyz, jfgNormal, jfgF) * jfgF.gi.x; // ray-traced indirect light and sky light
@@ -2192,8 +2215,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     const bool alphaBlend = (otherMode.cycleType() != G_CYC_COPY) && Blender::usesAlphaBlend(otherMode);
     if (alphaBlend) {
         resultAlpha.a = resultColor.a;
+        // JFG PORT: High Fidelity: the game's painted light shafts (a texture list the port reads), fainter: drawn as the game
+        // has them they stood as near-opaque white cones and panes (2026-12-10, character select). giOrigin.w: how opaque (0-1).
+        if ((gConstants.padding.x & RASTER_JFG_SHAFT) != 0) {
+            resultAlpha.a *= saturate(jfgFrame[0].giOrigin.w);
+        }
     }
-    
+
     // Preserve the value in the destination.
     if (otherMode.cvgDst() == CVG_DST_SAVE) {
         resultColor.a = 0.0f;

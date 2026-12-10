@@ -111,6 +111,16 @@ void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std:
     rt64_jfg_grass_colour_wanted = rt64_jfg_grass_textures;
 }
 
+// High Fidelity's light shafts: the game's painted shaft textures (the port reads them from lighting/hifi_shafts.txt) and how
+// opaque they are drawn (0-1, the Light shafts setting).
+std::mutex rt64_jfg_shaft_mutex;
+std::unordered_set<uint64_t> rt64_jfg_shaft_textures;
+std::atomic<float> rt64_jfg_hifi_shaft_alpha{ 1.0f };
+void rt64_jfg_shaft_set_textures(const std::vector<uint64_t> &hashes) {
+    std::lock_guard<std::mutex> lock(rt64_jfg_shaft_mutex);
+    rt64_jfg_shaft_textures = std::unordered_set<uint64_t>(hashes.begin(), hashes.end());
+}
+
 // High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints,
 // characters' rings.
 std::atomic<float> rt64_jfg_hifi_water[14] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
@@ -2280,6 +2290,9 @@ namespace RT64 {
                     (drawCall.type == InstanceDrawCall::Type::IndexedTriangles)) {
                     rasterParams.padding.x |= RASTER_JFG_MOTION;
                 }
+                if (hifiLinear && triangles.jfgShaft) {
+                    rasterParams.padding.x |= RASTER_JFG_SHAFT;
+                }
                 rasterParams.padding.y = jfgPixelLights ? (jfgLightCount | (jfgRemoverCount << 16)) : 0; // JFG PORT: lights, then switched-off ones
                 memcpy(&rasterParams.padding.z, &jfgFacing, sizeof(float));
                 worker->commandList->setGraphicsPushConstants(0, &rasterParams);
@@ -4086,6 +4099,29 @@ namespace RT64 {
                         // JFG PORT: an object the game draws unlit (see jfgSolidWorlds); lit models are told apart in
                         // RasterPS by their normals.
                         triangles.jfgUnlit = false;
+                        triangles.jfgShaft = false;
+                        if ((rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (call.callDesc.tileCount > 0) && (call.callDesc.tileIndex < drawData.callTiles.size())) {
+                            std::lock_guard<std::mutex> shaftLock(rt64_jfg_shaft_mutex);
+                            triangles.jfgShaft = rt64_jfg_shaft_textures.count(drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID) > 0;
+                            // RT64_JFG_DEBUG_SHAFTS: each see-through texture drawn, once, for finding shafts (=2: every one counts
+                            // as a shaft).
+                            static const bool logShafts = getenv("RT64_JFG_DEBUG_SHAFTS") != nullptr;
+                            static const bool allShafts = logShafts && (atoi(getenv("RT64_JFG_DEBUG_SHAFTS")) == 2);
+                            if (allShafts && interop::Blender::usesAlphaBlend(call.shaderDesc.otherMode)) {
+                                triangles.jfgShaft = true;
+                            }
+                            static std::unordered_set<uint64_t> loggedShafts;
+                            if (logShafts && interop::Blender::usesAlphaBlend(call.shaderDesc.otherMode) &&
+                                loggedShafts.insert(drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID).second) {
+                                float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+                                float hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+                                jfgCallBounds(call, lo, hi);
+                                fprintf(stderr, "[RT64 JFG] see-through texture %016llx level %d zupd %d tris %u size %.0f %.0f %.0f at %.0f %.0f %.0f%s\n",
+                                    (unsigned long long)drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID, call.callDesc.jfgLevel ? 1 : 0,
+                                    call.shaderDesc.otherMode.zUpd() ? 1 : 0, call.callDesc.triangleCount, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], (lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f,
+                                    triangles.jfgShaft ? " (listed)" : "");
+                            }
+                        }
                         triangles.jfgSky = false;
                         triangles.jfgGameSky = false;
                         if (!call.callDesc.jfgLevel && call.shaderDesc.otherMode.zCmp() && !jfgSolidWorlds.empty() && jfgLevelCamera(proj)) {
@@ -4463,7 +4499,7 @@ namespace RT64 {
         // High Fidelity keeps more of what the probes learnt: its sun is far brighter, so each frame's few rays differ more.
         frame.gi = { params[28], giSpacing, (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) ? 0.98f : 0.92f, (params[28] > 0.0f) ? 1.0f : 0.0f };
         frame.giOrigin = { floorf(float(camera.x) / giSpacing) - float(JFG_PROBES_X / 2), floorf(float(camera.y) / giSpacing) - float(JFG_PROBES_Y / 2),
-            floorf(float(camera.z) / giSpacing) - float(JFG_PROBES_Z / 2), 0.0f };
+            floorf(float(camera.z) / giSpacing) - float(JFG_PROBES_Z / 2), std::clamp(rt64_jfg_hifi_shaft_alpha.load(std::memory_order_relaxed), 0.0f, 1.0f) };
         frame.sky = { params[32], params[33], params[34], params[30] };
         frame.reflect = { params[35], params[36], 0.0f, 0.0f }; // z and w in endFramebuffers
         // High Fidelity's clock: JFG_HIFI_TIME=<secs> holds it still, so pictures can be compared exactly.
@@ -4560,6 +4596,15 @@ namespace RT64 {
                     const float reach = std::max(h * 2.0f, 90.0f);
                     if ((dx * dx + dy * dy + dz * dz) < (reach * reach)) {
                         light.colorInner = { float(light.colorInner.x) * lightFlicker[i], float(light.colorInner.y) * lightFlicker[i], float(light.colorInner.z) * lightFlicker[i], float(light.colorInner.w) };
+                        // ... and it sways with the flames, slowly (under one swing a second; photosensitivity), so its pool and
+                        // the shadows it casts move on the walls: with its brightness alone held to a gentle swing, the fire's
+                        // light on the walls looked still under High Fidelity (2026-12-10, a campfire's room).
+                        const float phase = fmodf(std::fabs(float(frame.fires[i].x) * 0.013f + float(frame.fires[i].z) * 0.029f), 6.2831853f);
+                        const float sway = std::clamp(h * 0.12f, 6.0f, 16.0f) * fireParam(7);
+                        light.posRadius = { float(light.posRadius.x) + sway * (0.6f * sinf(hifiTime * 1.9f + phase) + 0.4f * sinf(hifiTime * 3.7f + phase * 2.3f)),
+                            float(light.posRadius.y) + sway * 0.5f * sinf(hifiTime * 2.6f + phase * 1.3f),
+                            float(light.posRadius.z) + sway * (0.6f * sinf(hifiTime * 2.2f + phase * 0.7f) + 0.4f * sinf(hifiTime * 4.3f + phase * 1.9f)),
+                            float(light.posRadius.w) * (1.0f + (lightFlicker[i] - 1.0f) * 0.5f) };
                         break;
                     }
                 }
