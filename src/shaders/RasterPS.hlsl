@@ -211,7 +211,22 @@ float jfgRayLit(float3 p, float3 n, float3 target, float gap) {
         }
     }
 
-    return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.0f : 1.0f;
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+        return 1.0f;
+    }
+
+    // High Fidelity: a character's or object's shadow fades out as it stretches. Thrown by a light low beside it (a campfire,
+    // a lamp by a spinning pickup) it ran many times its own size across the ground (owner, 2026-12-10, level 231's
+    // campfire). A real flame is wide, and such shadows blur away within a short distance: here full while the shadow
+    // reaches no further than twice the caster's distance from the light, gone at three and a half times. The level's own
+    // walls and rocks (geometry 0) keep their shadows whole.
+    if ((jfgFrame[0].hifi.w > 0.5f) && (query.CommittedGeometryIndex() != 0)) {
+        const float casterToLight = max(distanceToTarget - query.CommittedRayT(), 1.0f);
+        const float stretch = distanceToTarget / casterToLight;
+        return smoothstep(2.0f, 3.5f, stretch);
+    }
+
+    return 0.0f;
 }
 
 // High Fidelity: 1 when the sun reaches p along dir. The level's low-poly ground doesn't count as a caster: at a low sun
