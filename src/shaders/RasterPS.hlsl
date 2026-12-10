@@ -809,7 +809,11 @@ void jfgHifiFlame(inout float3 color, inout float alpha, float3 world, float2 pi
     const float motion = saturate(f.hifi13.z);
     color *= lerp(1.0f, 0.7f + 0.6f * tongues, motion * 0.8f);
     alpha *= lerp(1.0f, saturate(0.3f + 1.2f * tongues), motion * 0.5f * smoothstep(0.6f, 0.95f, up)); // licking at the tips only
-    color *= 1.0f + f.hifi13.y * 4.0f * smoothstep(0.06f, 0.6f, luma) * warm;
+    // The game blends its flames over the scene in its gamma-encoded colours; blended in linear light their faint red fringe
+    // came out about twice as bright, a big red ghost around the fire (2026-12-10, level 168's campfire). As faint as the game
+    // has it over a dark background (a^2.2); the solid core is unchanged.
+    alpha = pow(saturate(alpha), 2.2f);
+    color *= 1.0f + f.hifi13.y * 4.0f * smoothstep(0.25f, 0.7f, luma) * warm;
     color *= flicker;
     if ((f.hifi12.w > 0.5f) && (f.hifi13.w > 0.0f)) {
         uint width, height;
@@ -2370,6 +2374,15 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             if (fire.w > 0.0f) {
                 jfgHifiFlame(resultColor.rgb, resultAlpha.a, vertexWorldPos.xyz, vertexPosition.xy, fire, fireFlicker, jfgFrame[0]);
             }
+        }
+
+        // JFG_HIFI_WATER_DEBUG=14: the blended draws that write no depth (not the level's), in their own shape: red where they
+        // get the fire's look, green where no fire is near, blue where their place in the world isn't known, yellow when
+        // they don't blend by alpha.
+        if ((jfgFrame[0].hifi12.y > 13.5f) && (jfgFrame[0].hifi12.y < 14.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) == 0) && !otherMode.zUpd()) {
+            float fireFlicker;
+            const bool byFire = (vertexWorldPos.w > 0.5f) && (jfgNearFire(vertexWorldPos.xyz, jfgFrame[0], fireFlicker).w > 0.0f);
+            resultColor.rgb = !Blender::usesAlphaBlend(otherMode) ? float3(0.5f, 0.5f, 0.0f) : ((vertexWorldPos.w <= 0.5f) ? float3(0.0f, 0.0f, 0.5f) : (byFire ? float3(0.5f, 0.0f, 0.0f) : float3(0.0f, 0.5f, 0.0f)));
         }
 
         if ((jfgFrame[0].hifi12.y > 10.5f) && (jfgFrame[0].hifi12.y < 11.5f) && ((gConstants.padding.x & RASTER_JFG_LEVEL) != 0) && Blender::usesAlphaBlend(otherMode) && !otherMode.zUpd()) {

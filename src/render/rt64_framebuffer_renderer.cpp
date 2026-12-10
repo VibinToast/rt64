@@ -172,6 +172,7 @@ std::atomic<float> rt64_jfg_level_fog[6] = { 0.0f, 0.0f, 0.6f, 0.65f, 0.7f, 0.0f
 std::atomic<float> rt64_jfg_hifi_air_ground{ 0.0f };
 std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_fires[32] = {};
+std::atomic<float> rt64_jfg_hifi_fire_speed{ 1.0f }; // how fast fires flicker (1 = High Fidelity's pace, under 3 swings a second)
 std::atomic<int> rt64_jfg_hifi_fire_count{ 0 };
 static std::atomic<int64_t> jfgFiresSeenAt{ 0 }; // JFG PORT: when a pass with the level last looked for fires (steady clock)
 std::atomic<float> rt64_jfg_hifi_sky_params[11] = { 1.0f, 0.07f, 7000.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f };
@@ -3493,8 +3494,12 @@ namespace RT64 {
 
                 const float x = (c.lo[0] + c.hi[0]) * 0.5f, z = (c.lo[2] + c.hi[2]) * 0.5f;
                 Seen *match = nullptr;
+                // As near as a third of the flames' height: they face the camera and don't turn about their middle, so their
+                // middle moves as the camera goes round (level 168's campfire: 31 units; at a 30-unit limit the fire was lost
+                // whenever the camera swung, 2026-12-10).
+                const float matchReach = std::max(30.0f, sizeY * 0.35f);
                 for (Seen &s : seen) {
-                    if ((std::fabs(s.x - x) < 30.0f) && (std::fabs(s.z - z) < 30.0f) && (std::fabs(s.y - c.lo[1]) < 30.0f)) {
+                    if ((std::fabs(s.x - x) < matchReach) && (std::fabs(s.z - z) < matchReach) && (std::fabs(s.y - c.lo[1]) < 30.0f)) {
                         match = &s;
                         break;
                     }
@@ -3550,6 +3555,12 @@ namespace RT64 {
                 fires++;
             }
 
+            static int searchLast = -1;
+            static uint32_t searchChanges = 0;
+            if (fireLog && (fires != searchLast) && (searchChanges++ < 300)) {
+                fprintf(stderr, "[fire] search: %d (tick %lld)\n", fires, (long long)tick);
+            }
+            searchLast = fires;
             rt64_jfg_hifi_fire_count.store(fires, std::memory_order_relaxed);
             jfgFiresSeenAt.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         }
@@ -4575,14 +4586,16 @@ namespace RT64 {
             frame.hifi14 = { fireParam(4), fireParam(5), fireParam(6), fireParam(7) };
             float flicker[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
             float lightFlicker[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+            const float flickerTime = hifiTime * 2.6f * std::clamp(rt64_jfg_hifi_fire_speed.load(std::memory_order_relaxed), 0.1f, 1.1f);
             for (int i = 0; i < 8; i++) {
                 frame.fires[i] = { rt64_jfg_hifi_fires[i * 4].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 1].load(std::memory_order_relaxed),
                     rt64_jfg_hifi_fires[i * 4 + 2].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 3].load(std::memory_order_relaxed) };
                 const float phase = fmodf(std::fabs(float(frame.fires[i].x) * 0.013f + float(frame.fires[i].z) * 0.029f), 6.2831853f); // by place, not by number
-                // Slow and gentle (2026-12-05, photosensitivity): nothing faster than about once a second, the flames within
-                // about a fifth of their average and the light they cast within about a sixth (it was up to 3.7 swings a
-                // second and two thirds of the light: the room strobed). n stays within -0.48 to 0.48.
-                const float n = 0.24f * sinf(hifiTime * 2.3f + phase) + 0.16f * sinf(hifiTime * 4.1f + phase * 1.7f) + 0.08f * sinf(hifiTime * 6.7f + phase * 2.9f);
+                // Gentle (2026-12-05, photosensitivity): the flames within about a fifth of their average and the light they cast
+                // within about a sixth (it was up to 3.7 swings a second and two thirds of the light: the room strobed). n stays
+                // within -0.48 to 0.48. Speed: at 100 % the fastest part swings under 3 times a second (2.6 times the
+                // 2026-12-05 pace, which the owner found too slow next to the game's own flicker, 2026-12-10).
+                const float n = 0.24f * sinf(flickerTime * 2.3f + phase) + 0.16f * sinf(flickerTime * 4.1f + phase * 1.7f) + 0.08f * sinf(flickerTime * 6.7f + phase * 2.9f);
                 flicker[i] = std::max(1.0f + n * 0.45f * fireParam(7), 0.0f);
                 lightFlicker[i] = std::max(1.0f + n * 0.35f * fireParam(7), 0.15f);
             }
@@ -4596,14 +4609,14 @@ namespace RT64 {
                     const float reach = std::max(h * 2.0f, 90.0f);
                     if ((dx * dx + dy * dy + dz * dz) < (reach * reach)) {
                         light.colorInner = { float(light.colorInner.x) * lightFlicker[i], float(light.colorInner.y) * lightFlicker[i], float(light.colorInner.z) * lightFlicker[i], float(light.colorInner.w) };
-                        // ... and it sways with the flames, slowly (under one swing a second; photosensitivity), so its pool and
-                        // the shadows it casts move on the walls: with its brightness alone held to a gentle swing, the fire's
-                        // light on the walls looked still under High Fidelity (2026-12-10, a campfire's room).
+                        // ... and it sways with the flames (at the flicker's pace), so its pool and the shadows it casts move on
+                        // the walls: with its brightness alone held to a gentle swing, the fire's light on the walls looked still
+                        // under High Fidelity (2026-12-10, a campfire's room).
                         const float phase = fmodf(std::fabs(float(frame.fires[i].x) * 0.013f + float(frame.fires[i].z) * 0.029f), 6.2831853f);
                         const float sway = std::clamp(h * 0.12f, 6.0f, 16.0f) * fireParam(7);
-                        light.posRadius = { float(light.posRadius.x) + sway * (0.6f * sinf(hifiTime * 1.9f + phase) + 0.4f * sinf(hifiTime * 3.7f + phase * 2.3f)),
-                            float(light.posRadius.y) + sway * 0.5f * sinf(hifiTime * 2.6f + phase * 1.3f),
-                            float(light.posRadius.z) + sway * (0.6f * sinf(hifiTime * 2.2f + phase * 0.7f) + 0.4f * sinf(hifiTime * 4.3f + phase * 1.9f)),
+                        light.posRadius = { float(light.posRadius.x) + sway * (0.6f * sinf(flickerTime * 1.9f + phase) + 0.4f * sinf(flickerTime * 3.7f + phase * 2.3f)),
+                            float(light.posRadius.y) + sway * 0.5f * sinf(flickerTime * 2.6f + phase * 1.3f),
+                            float(light.posRadius.z) + sway * (0.6f * sinf(flickerTime * 2.2f + phase * 0.7f) + 0.4f * sinf(flickerTime * 4.3f + phase * 1.9f)),
                             float(light.posRadius.w) * (1.0f + (lightFlicker[i] - 1.0f) * 0.5f) };
                         break;
                     }
