@@ -137,11 +137,12 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
         }
     }
     else if (f.hifi14.z > 0.0f) {
-        // Heat haze: one card over the flames' upper half and above them, facing the camera, upright.
-        centre = base + float3(0.0f, tall * 1.15f, 0.0f);
+        // Heat haze: one card above the flames, facing the camera, upright: from their tips (0.8 of their height) to 2.4.
+        // It started a third of the way up and lay over the flames (owner, 2026-12-10: "its ontop of the flame and too strong").
+        centre = base + float3(0.0f, tall * 1.6f, 0.0f);
         axisX = normalize(float3(right.x, 0.0f, right.z) + 1e-4f);
         axisY = float3(0.0f, 1.0f, 0.0f);
-        halfSize = float2(tall * 0.45f, tall * 0.85f);
+        halfSize = float2(tall * 0.4f, tall * 0.8f);
         color = float4(f.hifi14.z, 0.0f, 0.0f, 0.0f);
         kind = 3.0f;
     }
@@ -197,7 +198,8 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
     else {
         // Heat haze: what is behind, shifted by rising wobbles, strongest in the middle and fading out at the edges and over
         // the flames below. Only the difference is added, so what is drawn there already (the flames) stays.
-        const float mask = saturate(1.0f - uv.x * uv.x) * smoothstep(-1.0f, -0.5f, uv.y) * (1.0f - smoothstep(0.2f, 1.0f, uv.y));
+        // Full from just above the tips (uv.y -0.45, 1.25 of the flames' height), fading out towards the top.
+        const float mask = saturate(1.0f - uv.x * uv.x) * smoothstep(-1.0f, -0.45f, uv.y) * (1.0f - smoothstep(0.0f, 1.0f, uv.y));
         if (f.hifi12.y == 20.0f) { // JFG_HIFI_WATER_DEBUG=20: where the haze is (red), green when the scene's copy is there
             return float4(mask * 0.5f, picture ? 0.5f : 0.0f, 0.0f, 0.0f);
         }
@@ -210,7 +212,8 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
         // Fine ripples rising quickly: the shift changes over a few pixels, as hot air does.
         const float2 p = uv * float2(9.0f, 6.0f) + float2(0.0f, -t * 4.5f);
         const float2 wobble = float2(fireNoise(p) - fireNoise(p + float2(0.37f, 0.0f)), fireNoise(p + float2(7.1f, 3.3f)) - fireNoise(p + float2(7.1f, 3.67f))) * 4.0f;
-        const float pixels = color.r * 12.0f * mask * float(height) / 1000.0f; // at 100 % it was 4: nothing to see on a dark cave wall (2026-12-10)
+        // At 100 %: 4 pixels a thousand rows showed nothing on a dark cave wall, 12 was too strong (2026-12-10): 5.
+        const float pixels = color.r * 5.0f * mask * float(height) / 1000.0f;
         const int2 shifted = clamp(pixel + int2(round(wobble * pixels)), int2(0, 0), int2(width, height) - 1);
         const float4 behind = jfgWaterPicture.Load(int3(shifted, 0));
         const float4 here = jfgWaterPicture.Load(int3(pixel, 0));

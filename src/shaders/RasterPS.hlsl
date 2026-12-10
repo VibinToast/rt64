@@ -665,6 +665,7 @@ float3 jfgDetailNormal(float3 n, float3 dpdx, float3 dpdy, float2 heightDeriv, f
 static bool jfgPbr = false;
 static float jfgPbrA2 = 1.0f;
 static float3 jfgPbrF0 = float3(0.04f, 0.04f, 0.04f);
+static float jfgSpecularMetal = 0.0f; // the map's metalness (blue)
 static float jfgPomSun = 1.0f; // parallax: how much of the sun the surface's own relief leaves here
 static float3 jfgLightLinear = float3(0.0f, 0.0f, 0.0f); // High Fidelity: light added to the surface, unclamped and linear
 static float3 jfgShadeHue = float3(1.0f, 1.0f, 1.0f); // ... and the hue of its vertex colours, which it multiplies
@@ -695,8 +696,16 @@ float3 jfgShine(float3 nb, float3 p, float3 toLight, float3 color, float shine, 
         const float d = nh * nh * (jfgPbrA2 - 1.0f) + 1.0f;
         const float dist = jfgPbrA2 / max(3.14159265f * d * d, 1e-5f);
         const float vis = 0.5f / max(nl * sqrt(nv * nv * (1.0f - jfgPbrA2) + jfgPbrA2) + nv * sqrt(nl * nl * (1.0f - jfgPbrA2) + jfgPbrA2), 1e-4f);
-        const float3 fresnel = jfgPbrF0 + (1.0f - jfgPbrF0) * pow(1.0f - saturate(dot(toLight, ph)), 5.0f);
-        return pow(max(color, 0.0f), 2.2f) * shine * jfgFrame[0].hifi3.w * min(dist * vis, 32.0f) * fresnel * nl;
+        // The highlight's shape is GGX's, its strength the specular map's as without High Fidelity: GGX's distribution scaled
+        // to peak at 1 where the surface faces halfway between light and camera (as Blinn-Phong's does), Fresnel lifting it
+        // a little towards grazing. With a non-metal's real 4 % reflectance the map's shine came out 20 to 75 times weaker
+        // than without High Fidelity and the shiny ground of level 168 went matte (owner, 2026-12-10: "in non high fidelity
+        // we have a shiny ground which I like"); with the full GGX term at its strength, the visibility term and Fresnel
+        // washed the floor white seen along it. Metals keep their colour's tint.
+        const float lobe = saturate(dist * 3.14159265f * jfgPbrA2);
+        const float rise = pow(1.0f - saturate(dot(toLight, ph)), 5.0f);
+        const float3 tint = lerp((1.0f + 0.5f * rise).xxx, jfgPbrF0 + (1.0f - jfgPbrF0) * rise, jfgSpecularMetal);
+        return pow(max(color, 0.0f), 2.2f) * shine * jfgFrame[0].hifi3.w * lobe * tint * nl;
     }
 
     const float3 v = normalize(jfgFrame[0].camera.xyz - p);
@@ -1840,6 +1849,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         const float widen = min(0.5f * (dot(dndx, dndx) + dot(dndy, dndy)), 0.18f);
         jfgPbrA2 = saturate(rough * rough * rough * rough + widen);
         jfgPbrF0 = lerp(float3(0.04f, 0.04f, 0.04f), pow(max(texVal0.rgb, 0.0f), 2.2f), jfgMetal);
+        jfgSpecularMetal = jfgMetal;
     }
 
     float3 jfgShadedNormal = jfgNormal; // the direction the lights saw, bumps included (the debug view)
