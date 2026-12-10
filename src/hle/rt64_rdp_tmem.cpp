@@ -19,7 +19,20 @@
 
 #include "rt64_state.h"
 
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+
+// JFG PORT: the grass textures' own colours (rt64_framebuffer_renderer.cpp).
+extern std::mutex rt64_jfg_grass_colour_mutex;
+extern std::unordered_set<uint64_t> rt64_jfg_grass_colour_wanted;
+extern std::unordered_map<uint64_t, std::array<float, 3>> rt64_jfg_grass_colours;
+
 namespace RT64 {
+    static void jfgNoteGrassColour(uint64_t hash, State *state, const LoadTile &loadTile, uint16_t width, uint16_t height, uint32_t tlut);
+
     static void stbi_write_func_ofstream(void *context, void *data, int size) {
         ((std::ofstream *)(context))->write((const char *)(data), size);
     }
@@ -63,6 +76,7 @@ namespace RT64 {
     uint64_t TextureManager::uploadTexture(State *state, const LoadTile &loadTile, TextureCache *textureCache, uint64_t creationFrame, uint16_t width, uint16_t height, uint32_t tlut) {
         const uint8_t *TMEM = reinterpret_cast<const uint8_t *>(state->rdp->TMEM);
         uint64_t hash = TMEMHasher::hash(TMEM, loadTile, width, height, tlut, TMEMHasher::CurrentHashVersion);
+        jfgNoteGrassColour(hash, state, loadTile, width, height, tlut); // JFG PORT
         if (hashSet.find(hash) == hashSet.end()) {
             hashSet.insert(hash);
             textureCache->queueGPUUploadTMEM(hash, creationFrame, TMEM, RDP_TMEM_BYTES, width, height, tlut, loadTile, true);
@@ -153,6 +167,39 @@ namespace RT64 {
         const size_t DynamicChangeFrames = 12;
         const uint64_t DynamicWindowFrames = 30;
     };
+
+    // JFG PORT: a grass texture's average colour (what shows where it isn't see-through), worked out once, when it loads.
+    static void jfgNoteGrassColour(uint64_t hash, State *state, const LoadTile &loadTile, uint16_t width, uint16_t height, uint32_t tlut) {
+        std::lock_guard<std::mutex> lock(rt64_jfg_grass_colour_mutex);
+        if ((rt64_jfg_grass_colour_wanted.count(hash) == 0) || (rt64_jfg_grass_colours.count(hash) != 0)) {
+            return;
+        }
+
+        const uint32_t stride = uint32_t(loadTile.line) << 3;
+        if ((width == 0) || (height == 0) || (width > 1024) || (height > 1024) || (stride == 0)) {
+            return;
+        }
+
+        const uint8_t *T = reinterpret_cast<const uint8_t *>(state->rdp->TMEM);
+        const int stepX = std::max(int(width) / 32, 1), stepY = std::max(int(height) / 32, 1);
+        double sum[3] = { 0.0, 0.0, 0.0 }, weight = 0.0;
+        for (int y = 0; y < height; y += stepY) {
+            for (int x = 0; x < width; x += stepX) {
+                const TexelRGBA p = sampleTMEMCPU(T, x, y, loadTile.siz, loadTile.fmt, uint32_t(loadTile.tmem) << 3, stride, tlut, loadTile.palette);
+                const double a = p.a / 255.0;
+                sum[0] += p.r * a;
+                sum[1] += p.g * a;
+                sum[2] += p.b * a;
+                weight += a;
+            }
+        }
+
+        if (weight > 0.0) {
+            const float r = float(sum[0] / weight / 255.0), g = float(sum[1] / weight / 255.0), b = float(sum[2] / weight / 255.0);
+            rt64_jfg_grass_colours[hash] = { r, g, b };
+            fprintf(stderr, "[grass] texture %016" PRIx64 " colour %.2f %.2f %.2f\n", hash, r, g, b);
+        }
+    }
 
     bool TextureManager::dumpSourceIsDynamic(uint64_t hash, State *state, const LoadTile &loadTile, uint16_t width, uint16_t height, uint32_t tlut, uint64_t creationFrame, const std::filesystem::path &directory, DumpSource *&source) {
         const LoadOperation &loadOp = state->rdp->rice.lastLoadOpByTMEM[loadTile.tmem];

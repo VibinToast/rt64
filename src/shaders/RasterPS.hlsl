@@ -1874,6 +1874,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         jfgShadedNormal = nb;
         float3 added = float3(0.0f, 0.0f, 0.0f);
         float painted = 1.0f; // how much of the level's own colours a shadow (and the detail) leaves
+        float3 litGamma = float3(0.0f, 0.0f, 0.0f); // High Fidelity: the lights, in the game's colours, until they meet its own
         for (uint i = 0; i < lightCount; i++) {
             const JfgLight light = jfgLights[i];
             const float radius = light.posRadius.w;
@@ -1890,7 +1891,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
                 const float visibility = ((strength > 0.004f) || (jfgFrame[0].rays.w < 0.5f)) ? jfgShadowVisibility(vertexWorldPos.xyz, jfgFlatNormal, light, darkness) : 1.0f;
                 const float3 lit = light.colorInner.rgb * reach * visibility;
                 if (gConstants.padding.x & RASTER_JFG_LINEAR) {
-                    jfgLightLinear += pow(max(lit, 0.0f), 2.2f) * lerp(1.0f, towards, facing) * relief;
+                    litGamma += lit * lerp(1.0f, towards, facing) * relief;
                 }
                 else {
                     added += lit * lerp(1.0f, towards, facing) * relief;
@@ -1969,14 +1970,21 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         const float3 shadeHue = lerp(float3(1.0f, 1.0f, 1.0f), shadeColor.rgb / max(shadePeak, 0.001f), smoothstep(0.01f, 0.05f, shadePeak));
         added *= lerp(float3(1.0f, 1.0f, 1.0f), shadeHue, saturate(jfgF.maps.w));
 
-        jfgLightLinear *= lerp(float3(1.0f, 1.0f, 1.0f), shadeHue, saturate(jfgF.maps.w));
         const float3 own = shadeColor.rgb * ambient * painted;
         if (gConstants.padding.x & RASTER_JFG_LINEAR) {
             jfgShadeHue = shadeColor.rgb / max(shadePeak, 0.05f);
             // The ambient's strength is a linear scale, so it goes through the conversion's curve.
             shadeColor.rgb = saturate(max(own - removed, own * 0.2f) * pow(jfgF.hifi.z * jfgContact, 1.0f / 2.2f));
+            // The game's lights add to its own colours there as the game adds them, in its colours, and the sum becomes light:
+            // each turned into light on its own and added, a torch's pool came out about a third darker than with High
+            // Fidelity off and its flicker hardly showed (2026-12-09, a campfire's room). Where there is no colour of its own
+            // (black) it is the light alone, as before.
+            const float ownPeak = max(shadeColor.r, max(shadeColor.g, shadeColor.b));
+            jfgLightLinear += max(pow(ownPeak + max(litGamma, 0.0f), 2.2f) - pow(ownPeak, 2.2f), 0.0f);
         }
-        else {
+
+        jfgLightLinear *= lerp(float3(1.0f, 1.0f, 1.0f), shadeHue, saturate(jfgF.maps.w));
+        if ((gConstants.padding.x & RASTER_JFG_LINEAR) == 0) {
             shadeColor.rgb = saturate(max(own - removed, own * 0.2f) + added);
         }
     }

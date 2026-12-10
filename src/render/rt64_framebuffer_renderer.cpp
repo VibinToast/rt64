@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <fstream>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "stb/stb_image.h"
@@ -92,14 +94,21 @@ std::atomic<int> rt64_jfg_debug_normal{ 0 };   // show the surface direction as 
 extern std::atomic<int> rt64_jfg_float_target; // rt64_render_target.cpp
 std::atomic<int> rt64_jfg_hifi{ 0 };
 std::atomic<float> rt64_jfg_hifi_sun{ 2.0f };
-std::atomic<float> rt64_jfg_hifi_grass[9] = { 1.0f, 1.0f, 0.03f, 1.0f, 1300.0f, 1.0f, 0.02f, 42.0f, 1.0f }; // on, density, on bare soil, height, reach, tint brightness, flowers, push radius, push strength
+std::atomic<float> rt64_jfg_hifi_grass[9] = { 1.0f, 1.0f, 0.0f, 1.0f, 1300.0f, 1.0f, 0.02f, 42.0f, 1.0f }; // on, density, on bare soil, height, reach, tint brightness, flowers, push radius, push strength
 std::mutex rt64_jfg_grass_mutex;
 std::unordered_set<uint64_t> rt64_jfg_grass_textures; // the textures grass grows on (the port reads them from a file)
 std::unordered_set<uint64_t> rt64_jfg_grass_thick; // ... those where it grows thick whatever the ground's colours
+// ... and each listed texture's own average colour (rt64_rdp_tmem.cpp works it out when the texture loads), so grass grows
+// where the ground is painted green (its vertex colours times its texture), not where a red ground has a green tint.
+std::mutex rt64_jfg_grass_colour_mutex;
+std::unordered_set<uint64_t> rt64_jfg_grass_colour_wanted;
+std::unordered_map<uint64_t, std::array<float, 3>> rt64_jfg_grass_colours;
 void rt64_jfg_grass_set_textures(const std::vector<uint64_t> &hashes, const std::vector<uint64_t> &alwaysThick) {
     std::lock_guard<std::mutex> lock(rt64_jfg_grass_mutex);
     rt64_jfg_grass_textures = std::unordered_set<uint64_t>(hashes.begin(), hashes.end());
     rt64_jfg_grass_thick = std::unordered_set<uint64_t>(alwaysThick.begin(), alwaysThick.end());
+    std::lock_guard<std::mutex> colourLock(rt64_jfg_grass_colour_mutex);
+    rt64_jfg_grass_colour_wanted = rt64_jfg_grass_textures;
 }
 
 // High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints,
@@ -154,6 +163,7 @@ std::atomic<float> rt64_jfg_hifi_air_ground{ 0.0f };
 std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_fires[32] = {};
 std::atomic<int> rt64_jfg_hifi_fire_count{ 0 };
+static std::atomic<int64_t> jfgFiresSeenAt{ 0 }; // JFG PORT: when a pass with the level last looked for fires (steady clock)
 std::atomic<float> rt64_jfg_hifi_sky_params[11] = { 1.0f, 0.07f, 7000.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.3f, 1.0f, 1.0f, 1.0f };
 // JFG PORT: the sky's look (Sky tab; JfgFrame skyAir to skyGlow, in that order, 4 floats each, colours linear).
 std::atomic<float> rt64_jfg_hifi_sky_look[28] = {
@@ -1773,12 +1783,17 @@ namespace RT64 {
             switchToGraphicsPipeline();
         };
         // Right before the HUD: save the clean picture, then fog (so bloom glows over the fogged scene), bloom, vignette.
-        // JFG PORT: High Fidelity's grass, over the finished world, tested against its depth.
+        // JFG PORT: High Fidelity's grass, tested against the world's depth and writing it: right after the solid scene, before the
+        // see-through draws (flames, glows, water), which would otherwise be painted over by the grass behind them (it was drawn
+        // over a campfire's flames, owner 2026-12-09); before the effects only when the scene has no such place.
+        bool hifiGrassDrawn = false;
         auto submitHifiGrass = [&]() {
             RenderPipeline *pipeline = (jfgRayFrame && (hifiGrassRayPipeline != nullptr)) ? hifiGrassRayPipeline : hifiGrassPipeline;
-            if ((pipeline == nullptr) || (hifiGrassCount == 0) || (ssaoNear <= 0.0f)) {
+            if (hifiGrassDrawn || (pipeline == nullptr) || (hifiGrassCount == 0) || (ssaoNear <= 0.0f)) {
                 return;
             }
+
+            hifiGrassDrawn = true;
 
             switchToDepthWrite();
             interop::RasterParams grassParams = {};
@@ -2120,6 +2135,10 @@ namespace RT64 {
             if (i == SsaoMarker) {
                 if (ssaoOn) {
                     submitSsao();
+                }
+
+                if (hifiScene) {
+                    submitHifiGrass();
                 }
 
                 if (hifiScene && hifiPictureWanted) {
@@ -3515,14 +3534,21 @@ namespace RT64 {
             }
 
             rt64_jfg_hifi_fire_count.store(fires, std::memory_order_relaxed);
+            jfgFiresSeenAt.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+        }
+        else if (!jfgPairHasLevel && ((std::chrono::steady_clock::now().time_since_epoch().count() - jfgFiresSeenAt.load(std::memory_order_relaxed)) < std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(500)).count())) {
+            // A pass without the level (a character's shadow, the HUD) in the same frame: it has no say over the level's fires.
+            // It cleared them, and the flames went from High Fidelity's to the game's and back from pass to pass (they blinked,
+            // owner 2026-12-09).
         }
         else {
             rt64_jfg_hifi_fire_count.store(0, std::memory_order_relaxed);
         }
 
         // JFG PORT: High Fidelity's grass: on the textures listed for it, facing up, near the camera. A grid in the world and a
-        // hash of each cell, so a blade stays put as the camera moves. Green ground (by its vertex colours) grows it thick, bare
-        // soil in rare dry clumps; what walks or stands there (each object's position) bends it over.
+        // hash of each cell, so a blade stays put as the camera moves. Ground painted green (its vertex colours times its texture's)
+        // grows it thick, bare soil only the dry clumps the setting asks for (none by default); what walks or stands there (each
+        // object's position) bends it over.
         // The camera comes from this frame's own points: setJfgLights runs after this, and the renderers take turns.
         if (jfgPairHasLevel && !p.curWorkload->jfgPoints.empty() && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_hifi_grass[0].load(std::memory_order_relaxed) > 0.5f)) {
             std::lock_guard<std::mutex> grassLock(rt64_jfg_grass_mutex);
@@ -3571,6 +3597,16 @@ namespace RT64 {
                     }
 
                     const bool alwaysThick = rt64_jfg_grass_thick.count(drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID) != 0;
+                    // The texture's own colour (white until it has been worked out: the vertex colours alone, as before).
+                    std::array<float, 3> texColour = { 1.0f, 1.0f, 1.0f };
+                    {
+                        std::lock_guard<std::mutex> colourLock(rt64_jfg_grass_colour_mutex);
+                        const auto known = rt64_jfg_grass_colours.find(drawData.callTiles[call.callDesc.tileIndex].tmemHashOrID);
+                        if (known != rt64_jfg_grass_colours.end()) {
+                            texColour = known->second;
+                        }
+                    }
+
                     const uint32_t first = call.meshDesc.faceIndicesStart;
                     for (uint32_t t = 0; t < call.callDesc.triangleCount; t++) {
                         if ((first + t * 3 + 2) >= drawData.faceIndices.size()) {
@@ -3616,7 +3652,10 @@ namespace RT64 {
                                 const float r = colorAt(i0, 0) * w + colorAt(i1, 0) * u + colorAt(i2, 0) * v;
                                 const float g = colorAt(i0, 1) * w + colorAt(i1, 1) * u + colorAt(i2, 1) * v;
                                 const float b = colorAt(i0, 2) * w + colorAt(i1, 2) * u + colorAt(i2, 2) * v;
-                                const float green = alwaysThick ? 1.0f : std::clamp((g / std::max(r, 0.02f) - 1.0f) / 0.5f, 0.0f, 1.0f);
+                                // Green where the ground shows green: its vertex colours times its texture's (a red ground with a
+                                // green tint is still red, owner 2026-12-09), green over red and over blue.
+                                const float paintedR = r * texColour[0], paintedG = g * texColour[1], paintedB = b * texColour[2];
+                                const float green = alwaysThick ? 1.0f : std::clamp((paintedG / std::max(std::max(paintedR, paintedB), 0.02f) - 1.0f) / 0.4f, 0.0f, 1.0f);
                                 // Clumps: a smooth variation over a few metres, so thick and thin patches show.
                                 const float clump = (hashCell(cx >> 3, cz >> 3, 3) + hashCell((cx + 4) >> 4, (cz + 4) >> 4, 4)) * 0.5f;
                                 const float wanted = (green * density * (0.55f + clump * 0.7f) + (1.0f - green) * dry * density * (clump > 0.6f ? 6.0f : 0.15f)) * nearShare;
@@ -3667,7 +3706,6 @@ namespace RT64 {
                                 hifiGrassData.emplace_back(px, py, pz, height);
                                 hifiGrassData.emplace_back(cr, cg, cb, hashCell(cx, cz, 10));
                                 hifiGrassData.emplace_back(pushX, 0.0f, pushZ, 0.0f);
-                                (void)b;
                             }
                         }
                     }
