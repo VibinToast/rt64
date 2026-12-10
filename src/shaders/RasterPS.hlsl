@@ -1846,8 +1846,12 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         const float rough = max(1.0f - jfgSpecularMap.g, 0.05f);
         const float3 dndx = ddx(jfgNormal);
         const float3 dndy = ddy(jfgNormal);
-        const float widen = min(0.5f * (dot(dndx, dndx) + dot(dndy, dndy)), 0.18f);
-        jfgPbrA2 = saturate(rough * rough * rough * rough + widen);
+        // No sharper than the same map's highlight without High Fidelity (Blinn-Phong exponent s ~ GGX a2 = 2 / (s + 2)), and
+        // widened more where the bumps change across a pixel: with the map's full strength (below) the tighter highlights
+        // caught each bump of the normal map as a speck, and the ground glittered as the camera moved (owner, 2026-12-10:
+        // "the ground flickers a lot as if oversharpen").
+        const float widen = min(1.0f * (dot(dndx, dndx) + dot(dndy, dndy)), 0.3f);
+        jfgPbrA2 = saturate(max(rough * rough * rough * rough, 2.0f / (jfgSharpness + 2.0f)) + widen);
         jfgPbrF0 = lerp(float3(0.04f, 0.04f, 0.04f), pow(max(texVal0.rgb, 0.0f), 2.2f), jfgMetal);
         jfgSpecularMetal = jfgMetal;
     }

@@ -212,8 +212,8 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
         // Fine ripples rising quickly: the shift changes over a few pixels, as hot air does.
         const float2 p = uv * float2(9.0f, 6.0f) + float2(0.0f, -t * 4.5f);
         const float2 wobble = float2(fireNoise(p) - fireNoise(p + float2(0.37f, 0.0f)), fireNoise(p + float2(7.1f, 3.3f)) - fireNoise(p + float2(7.1f, 3.67f))) * 4.0f;
-        // At 100 %: 4 pixels a thousand rows showed nothing on a dark cave wall, 12 was too strong (2026-12-10): 5.
-        const float pixels = color.r * 5.0f * mask * float(height) / 1000.0f;
+        // At 100 %: 4 and 5 pixels a thousand rows showed nothing on a dark cave wall, 12 was too strong (2026-12-10): 8.
+        const float pixels = color.r * 8.0f * mask * float(height) / 1000.0f;
         const int2 shifted = clamp(pixel + int2(round(wobble * pixels)), int2(0, 0), int2(width, height) - 1);
         const float4 behind = jfgWaterPicture.Load(int3(shifted, 0));
         const float4 here = jfgWaterPicture.Load(int3(pixel, 0));
