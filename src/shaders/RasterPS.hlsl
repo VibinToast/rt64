@@ -666,6 +666,7 @@ static bool jfgPbr = false;
 static float jfgPbrA2 = 1.0f;
 static float3 jfgPbrF0 = float3(0.04f, 0.04f, 0.04f);
 static float jfgSpecularMetal = 0.0f; // the map's metalness (blue)
+static float jfgShineWiden = 0.0f;    // how much wider highlights get over fast-changing bumps (as a GGX a2)
 static float jfgPomSun = 1.0f; // parallax: how much of the sun the surface's own relief leaves here
 static float3 jfgLightLinear = float3(0.0f, 0.0f, 0.0f); // High Fidelity: light added to the surface, unclamped and linear
 static float3 jfgShadeHue = float3(1.0f, 1.0f, 1.0f); // ... and the hue of its vertex colours, which it multiplies
@@ -708,9 +709,14 @@ float3 jfgShine(float3 nb, float3 p, float3 toLight, float3 color, float shine, 
         return pow(max(color, 0.0f), 2.2f) * shine * jfgFrame[0].hifi3.w * lobe * tint * nl;
     }
 
+    // Widened over fast-changing bumps as High Fidelity's is (exponent s as a GGX a2 = 2 / (s + 2)), its peak lowered by as
+    // much so the sheen stays as bright overall: the specks become an even shine instead of glitter.
+    const float a2 = 2.0f / (max(sharpness, 1.0f) + 2.0f);
+    const float a2Wide = min(a2 + jfgShineWiden, 1.0f);
+    const float s = max(2.0f / a2Wide - 2.0f, 1.0f);
     const float3 v = normalize(jfgFrame[0].camera.xyz - p);
     const float3 h = normalize(toLight + v);
-    return color * shine * pow(saturate(dot(nb, h)), sharpness);
+    return color * shine * (a2 / a2Wide) * pow(saturate(dot(nb, h)), s);
 }
 
 // JFG PORT: the shadow of the frame light at pos (a character's own light direction, from the same torch or lamp).
@@ -1777,15 +1783,17 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
                 jfgEmission = jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + emissionSlot - 1).rgb;
             }
 
+            // The normal and specular maps between their mipmaps, with or without High Fidelity: read like the texture
+            // (jfgSampleMaterial, without the maps' mipmaps) each pixel took one texel of a 4K map, and the bumps and their
+            // shine came out as speckle that crawled as the camera moved (owner, 2026-12-10: "the ground flickers a lot as if
+            // oversharpen", "Yes, Modern too").
             if ((normalSlot != 0) && (jfgFrame[0].maps.x > 0.0f)) {
-                jfgNormalMap = (gConstants.padding.x & RASTER_JFG_LINEAR) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1)
-                    : jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1);
+                jfgNormalMap = jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + normalSlot - 1);
                 jfgHasNormalMap = true;
             }
 
             if ((specularSlot != 0) && (jfgFrame[0].maps.y > 0.0f)) {
-                jfgSpecularMap = (gConstants.padding.x & RASTER_JFG_LINEAR) ? jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1)
-                    : jfgSampleMaterial(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1);
+                jfgSpecularMap = jfgMapFiltered(textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, JFG_MATERIAL_BASE + specularSlot - 1);
                 jfgHasSpecularMap = true;
             }
         }
@@ -1842,16 +1850,18 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     jfgPbr = ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && jfgHasSpecularMap;
     const float jfgMetal = jfgPbr ? jfgSpecularMap.b : 0.0f;
     const float jfgMapAO = jfgPbr ? lerp(1.0f, jfgSpecularMap.a, jfgF.hifi3.z) : 1.0f;
-    if (jfgPbr) {
-        const float rough = max(1.0f - jfgSpecularMap.g, 0.05f);
+    // How much wider every highlight gets where the bumps change across a pixel (Kaplanyan's specular anti-aliasing): a tight
+    // highlight caught each bump of the normal map as a speck, and the ground glittered as the camera moved (owner,
+    // 2026-12-10: "the ground flickers a lot as if oversharpen"; Modern too: "Yes, Modern too").
+    {
         const float3 dndx = ddx(jfgNormal);
         const float3 dndy = ddy(jfgNormal);
-        // No sharper than the same map's highlight without High Fidelity (Blinn-Phong exponent s ~ GGX a2 = 2 / (s + 2)), and
-        // widened more where the bumps change across a pixel: with the map's full strength (below) the tighter highlights
-        // caught each bump of the normal map as a speck, and the ground glittered as the camera moved (owner, 2026-12-10:
-        // "the ground flickers a lot as if oversharpen").
-        const float widen = min(1.0f * (dot(dndx, dndx) + dot(dndy, dndy)), 0.3f);
-        jfgPbrA2 = saturate(max(rough * rough * rough * rough, 2.0f / (jfgSharpness + 2.0f)) + widen);
+        jfgShineWiden = min(dot(dndx, dndx) + dot(dndy, dndy), 0.3f);
+    }
+    if (jfgPbr) {
+        const float rough = max(1.0f - jfgSpecularMap.g, 0.05f);
+        // No sharper than the same map's highlight without High Fidelity (Blinn-Phong exponent s ~ GGX a2 = 2 / (s + 2)).
+        jfgPbrA2 = saturate(max(rough * rough * rough * rough, 2.0f / (jfgSharpness + 2.0f)) + jfgShineWiden);
         jfgPbrF0 = lerp(float3(0.04f, 0.04f, 0.04f), pow(max(texVal0.rgb, 0.0f), 2.2f), jfgMetal);
         jfgSpecularMetal = jfgMetal;
     }
