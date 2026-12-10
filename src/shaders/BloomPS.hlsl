@@ -185,7 +185,8 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     return float4(average.xxx, gConstants.intensity);
 #elif defined(BLOOM_EXPOSE)
     // Multiplied into the scene: middle grey at the average, within limits so dark and bright places keep their mood.
-    const float exposure = pow(clamp(0.18f / exp(loadInput(int2(0, 0)).r), 0.35f, 2.5f), saturate(gConstants.autoExposure)) * gConstants.exposureBias;
+    // Brightening at most threshold times (1 to 2.5, less as the level ambient is turned down: the renderer's exposure pass).
+    const float exposure = pow(clamp(0.18f / exp(loadInput(int2(0, 0)).r), 0.35f, clamp(gConstants.threshold, 1.0f, 2.5f)), saturate(gConstants.autoExposure)) * gConstants.exposureBias;
     return float4(exposure.xxx, 1.0f);
 #elif defined(BLOOM_TONEMAP)
     // Scene light -> display colour; the HUD then draws over it as it always did.

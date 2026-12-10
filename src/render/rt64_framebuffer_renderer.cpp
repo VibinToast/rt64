@@ -1692,6 +1692,10 @@ namespace RT64 {
             cb.intensity = first ? 1.0f : 0.02f; // about two seconds to adapt at 60 pictures a second
             cb.exposureBias = rt64_jfg_hifi_exposure.load(std::memory_order_relaxed);
             cb.autoExposure = rt64_jfg_hifi_auto_exposure.load(std::memory_order_relaxed);
+            // How far it may brighten a dark view (BLOOM_EXPOSE, in threshold, which that pass has no other use for): 2.5 times
+            // at the level's own ambient, none with the ambient at 0, so a level made dark in the lighting tool stays dark
+            // (2026-12-10: level 168 at 1 % ambient was lifted three times, its last faint teal with it).
+            cb.threshold = 1.0f + 1.5f * std::clamp(rt64_jfg_level_ambient.load(std::memory_order_relaxed), 0.0f, 1.0f);
             worker->commandList->barriers(RenderBarrierStage::GRAPHICS, {
                 RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::SHADER_READ),
                 RenderTextureBarrier(buffers->texture[0].get(), RenderTextureLayout::COLOR_WRITE)
@@ -4494,6 +4498,9 @@ namespace RT64 {
                 frame.skyLayers[i] = { rt64_jfg_hifi_sky_layers[i * 4].load(std::memory_order_relaxed), rt64_jfg_hifi_sky_layers[i * 4 + 1].load(std::memory_order_relaxed),
                     rt64_jfg_hifi_sky_layers[i * 4 + 2].load(std::memory_order_relaxed), rt64_jfg_hifi_sky_layers[i * 4 + 3].load(std::memory_order_relaxed) };
             }
+
+            // How far auto exposure may brighten (as submitHifiExposure's), for the sky shown as painted to undo it the same.
+            frame.skyLayers[24].w = 1.0f + 1.5f * std::clamp(rt64_jfg_level_ambient.load(std::memory_order_relaxed), 0.0f, 1.0f);
         }
         frame.hifi4 = { hifiTime, hifiCoverage, rt64_jfg_hifi_cloud_thickness.load(std::memory_order_relaxed), rt64_jfg_hifi_wind.load(std::memory_order_relaxed) };
         frame.hifi5 = { std::cos(hifiWindDir), std::sin(hifiWindDir), hifiSkyOn ? 1.0f : 0.0f, rt64_jfg_hifi_cloud_shadows.load(std::memory_order_relaxed) };
@@ -4624,6 +4631,10 @@ namespace RT64 {
             // them blue as the ambient was turned down (2026-12-10, level 168). Within the last 8 frames, as the sky probe's.
             static const bool skyLightAlways = getenv("RT64_JFG_SKY_LIGHT_ALWAYS") != nullptr; // for comparing
             const bool skyShown = skyLightAlways || ((jfgSkyDrawnFrame != 0) && ((jfgFrame - jfgSkyDrawnFrame) <= 8U));
+            // Under a roof (or with no sky at all) an even fill takes the sky light's place in High Fidelity: as bright, without
+            // its colour, scaled by the level ambient in RasterPS (jfgSkyLight).
+            auto toLinear = [](float c) { return powf(std::max(c, 0.0f), 2.2f); };
+            frame.hifi8.w = (toLinear(float(frame.sky.x)) * 0.2126f + toLinear(float(frame.sky.y)) * 0.7152f + toLinear(float(frame.sky.z)) * 0.0722f) * float(frame.hifi.y);
             if (!skyShown) {
                 frame.hifi.y = 0.0f;
                 frame.sky.w = 0.0f;

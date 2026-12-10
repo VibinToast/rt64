@@ -434,6 +434,15 @@ float3 jfgHitColor(JfgHit hit, float3 origin, float3 dir, float levelAmbient, Jf
 }
 #endif
 
+// JFG PORT: High Fidelity's sky light (linear) where `open` of the sky shows, and under a roof (1 - open) an even fill in
+// its place: as bright as the sky light, without its colour, and scaled with the level ambient (`ambient`), so a cave or
+// a ship's room keeps its brightness without turning blue, and a level made dark stays dark (2026-12-10: without the fill,
+// character select had dark patches wherever a roof stopped the rays, and auto exposure lifted level 168 at 1 % ambient).
+// hifi8.w: the fill, the sky light's brightness; hifi.y is 0 where no sky shows at all (FramebufferRenderer).
+float3 jfgSkyLight(float open, float ambient, JfgFrame f) {
+    return pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y * open + (f.hifi8.w * max(ambient, 0.0f) * (1.0f - open)).xxx;
+}
+
 // JFG PORT: the share of the shadow map around pos (texels, in a size x size area at origin) that is not nearer than
 // depth: each of 3 x 3 neighbours compared at the four texels around it and blended by where pos falls between them
 // (bilinear comparison), so shadow edges are smooth instead of stepped. linearize: stored values are cube depths
@@ -1840,14 +1849,15 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 
         // High Fidelity: the sky's light from above, as on the level (2026-12-05: characters had only the game's own light
         // on them, a silhouette against a sunlit level). Its sides get half, its underside none.
-        if ((gConstants.padding.x & RASTER_JFG_LINEAR) && (jfgF.hifi.y > 0.0f)) {
-            float skyOpen = 1.0f;
+        // Under a roof the even fill in its place (jfgSkyFill).
+        if (gConstants.padding.x & RASTER_JFG_LINEAR) {
+            float skyOpen = (jfgF.hifi.y > 0.0f) ? 1.0f : 0.0f;
 #ifdef JFG_RAY_QUERY
-            if (jfgF.characters.z > 0.5f) {
+            if ((jfgF.characters.z > 0.5f) && (jfgF.hifi.y > 0.0f)) {
                 skyOpen = jfgSkyOpen(vertexWorldPos.xyz, float3(0.0f, 1.0f, 0.0f));
             }
 #endif
-            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f) * skyOpen;
+            jfgLightLinear += jfgSkyLight(skyOpen, levelAmbient, jfgF) * (nb.y * 0.5f + 0.5f);
         }
 
         float3 added = float3(0.0f, 0.0f, 0.0f);
@@ -1970,14 +1980,17 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         // (a character's feet) keeps the sky and the painted ambient off it.
         float jfgContact = 1.0f;
         if (gConstants.padding.x & RASTER_JFG_LINEAR) {
-            float skyOpen = 1.0f;
+            float skyOpen = (jfgF.hifi.y > 0.0f) ? 1.0f : 0.0f;
 #ifdef JFG_RAY_QUERY
-            if ((jfgF.characters.z > 0.5f) && (jfgF.hifi.y > 0.0f) && (jfgProbeShare < 1.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
+            if ((jfgF.characters.z > 0.5f) && (jfgF.hifi.y > 0.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
                 // From the side the view sees (as the contact shadow below): from behind a wall every ray met the wall.
                 skyOpen = jfgSkyOpen(vertexWorldPos.xyz, (dot(jfgFlatNormal, jfgF.viewToWorld[3].xyz - vertexWorldPos.xyz) < 0.0f) ? -jfgFlatNormal : jfgFlatNormal);
             }
 #endif
-            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f) * (1.0f - jfgProbeShare) * skyOpen;
+            // The sky's part where the probes don't hold it; the fill under a roof whatever the probes hold (they have no
+            // sky there, and without it the probes' patches showed as dark ones).
+            const float up = nb.y * 0.5f + 0.5f;
+            jfgLightLinear += jfgSkyLight(skyOpen, 0.0f, jfgF) * up * (1.0f - jfgProbeShare) + jfgSkyLight(0.0f, ambient, jfgF) * up * (1.0f - skyOpen);
 #ifdef JFG_RAY_QUERY
             if ((jfgF.characters.z > 0.5f) && (jfgCameraDistance < 1200.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
                 const float ContactReach = 45.0f;

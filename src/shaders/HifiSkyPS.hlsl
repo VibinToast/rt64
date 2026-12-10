@@ -283,7 +283,7 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
             measured = log(0.3f);
         }
 
-        const float exposure = pow(clamp(0.18f / exp(measured), 0.35f, 2.5f), saturate(f.skyLayers[24].z)) * max(f.skyLayers[24].y, 0.05f); // as BloomPS's BLOOM_EXPOSE
+        const float exposure = pow(clamp(0.18f / exp(measured), 0.35f, clamp(f.skyLayers[24].w, 1.0f, 2.5f)), saturate(f.skyLayers[24].z)) * max(f.skyLayers[24].y, 0.05f); // as BloomPS's BLOOM_EXPOSE
         color = jfgUntonemap(min(color, 1.0f)) / exposure + max(color - 1.0f, 0.0f) / exposure;
     }
 
