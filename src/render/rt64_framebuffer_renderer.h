@@ -286,6 +286,7 @@ namespace RT64 {
         std::vector<std::unique_ptr<BloomSnapshot>> bloomSnapshots;
         std::vector<std::unique_ptr<RenderTexture>> bloomSnapshotRetired;
         uint32_t jfgFrame = 0;
+        uint32_t jfgSkyDrawnFrame = 0; // JFG PORT: jfgFrame the game last drew a sky in (0: never); no sky, no sky light
         const RenderTarget *jfgSidesClearedTarget = nullptr; // the colour buffer whose widescreen sides were cleared in jfgSidesClearedFrame
         uint32_t jfgSidesClearedFrame = 0;
         std::vector<std::pair<const RenderTarget *, uint32_t>> jfgTargetsTouched; // colour buffer and the frame it was last drawn into

@@ -4107,12 +4107,22 @@ namespace RT64 {
                             // High Fidelity: the game draws its sky before the level (track.c), so what comes before the level's
                             // first draw is the dome: replaced, and no caster of shadows over everything under it.
                             jfgLevelDrawn = jfgLevelDrawn || call.callDesc.jfgLevel;
-                            const bool jfgBeforeLevel = jfgPairHasLevel && (!jfgLevelDrawn || jfgPanelSky(call)) && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0);
+                            const bool jfgSkyDraw = jfgPairHasLevel && (!jfgLevelDrawn || jfgPanelSky(call)) && (call.callDesc.triangleCount > 0);
+                            if (jfgSkyDraw) {
+                                jfgSkyDrawnFrame = jfgFrame; // a sky shows: its light may light the level (setJfgLights)
+                            }
+
+                            const bool jfgBeforeLevel = jfgSkyDraw && (rt64_jfg_hifi.load(std::memory_order_relaxed) != 0);
                             triangles.jfgSky = jfgBeforeLevel && (rt64_jfg_hifi_sky_on.load(std::memory_order_relaxed) != 0);
                             triangles.jfgGameSky = jfgBeforeLevel && (rt64_jfg_hifi_sky_on.load(std::memory_order_relaxed) == 0);
                             static const bool logSky = getenv("RT64_JFG_DEBUG_SKY") != nullptr;
-                            if (logSky && jfgBeforeLevel) {
-                                fprintf(stderr, "[RT64 JFG] sky draw: %u triangles\n", call.callDesc.triangleCount);
+                            if (logSky && jfgSkyDraw) {
+                                float lo[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+                                float hi[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+                                jfgCallBounds(call, lo, hi);
+                                fprintf(stderr, "[RT64 JFG] sky draw: %u triangles persp %d levelcam %d level %d zcmp %d zupd %d size %.0f %.0f %.0f\n", call.callDesc.triangleCount,
+                                    (proj.type == Projection::Type::Perspective) ? 1 : 0, jfgLevelCamera(proj) ? 1 : 0, call.callDesc.jfgLevel ? 1 : 0,
+                                    call.shaderDesc.otherMode.zCmp() ? 1 : 0, call.shaderDesc.otherMode.zUpd() ? 1 : 0, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
                             }
 
                             // Ground the level draws without any depth (level 47's river bed): the scene's copy has it at the
@@ -4609,6 +4619,16 @@ namespace RT64 {
             rt64_jfg_hifi_occlusion.load(std::memory_order_relaxed), rt64_jfg_hifi_shine.load(std::memory_order_relaxed) };
         frame.hifi = { rt64_jfg_hifi_sun.load(std::memory_order_relaxed), rt64_jfg_hifi_sky.load(std::memory_order_relaxed), rt64_jfg_hifi_ambient.load(std::memory_order_relaxed),
             ((rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0)) ? 1.0f : 0.0f };
+        {
+            // No sky light where the game draws no sky (a cave, a base, a ship): its light came in through solid roofs and lit
+            // them blue as the ambient was turned down (2026-12-10, level 168). Within the last 8 frames, as the sky probe's.
+            static const bool skyLightAlways = getenv("RT64_JFG_SKY_LIGHT_ALWAYS") != nullptr; // for comparing
+            const bool skyShown = skyLightAlways || ((jfgSkyDrawnFrame != 0) && ((jfgFrame - jfgSkyDrawnFrame) <= 8U));
+            if (!skyShown) {
+                frame.hifi.y = 0.0f;
+                frame.sky.w = 0.0f;
+            }
+        }
         {
             // JFG PORT: High Fidelity's weather. Rain dims the sun and thickens the air; lightning lights everything for a moment from
             // high above, as a strong bluish sun with its shadows.

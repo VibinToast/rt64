@@ -127,6 +127,22 @@ float jfgRayDistance(float3 origin, float3 dir, float tMax) {
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : -1.0f;
 }
 
+// How much of the sky a point sees, 0 to 1: rays over the sky above it in a fixed pattern (straight up counted twice, and
+// four 45 degrees off it), so no grain. A cave, a base or a ship has its roof over all of them, and the sky light stays out:
+// it came in through solid roofs and lit a cave blue-green as its ambient was turned down (2026-12-10, level 168, whose
+// sky the game draws behind its walls). As far as the sun's shadows reach: some levels have stray polygons far above.
+float jfgSkyOpen(float3 p, float3 n) {
+    const float SkyReach = 2500.0f;
+    const float3 origin = p + n * 1.5f;
+    const float d = 0.70710678f;
+    float open = (jfgRayDistance(origin, float3(0.0f, 1.0f, 0.0f), SkyReach) < 0.0f) ? 2.0f : 0.0f;
+    open += (jfgRayDistance(origin, float3(d, d, 0.0f), SkyReach) < 0.0f) ? 1.0f : 0.0f;
+    open += (jfgRayDistance(origin, float3(-d, d, 0.0f), SkyReach) < 0.0f) ? 1.0f : 0.0f;
+    open += (jfgRayDistance(origin, float3(0.0f, d, d), SkyReach) < 0.0f) ? 1.0f : 0.0f;
+    open += (jfgRayDistance(origin, float3(0.0f, d, -d), SkyReach) < 0.0f) ? 1.0f : 0.0f;
+    return open / 6.0f;
+}
+
 // What a mirror at p facing n shows (rgb) and how sure that is (a): the reflected ray traced into the scene. Where it
 // hits something the camera saw last frame (in the picture, and nothing between the camera and it), that picture's
 // colour there, less sure towards the picture's edge; where it gets out, the sky's colour; anything else (hidden or
@@ -1824,8 +1840,14 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 
         // High Fidelity: the sky's light from above, as on the level (2026-12-05: characters had only the game's own light
         // on them, a silhouette against a sunlit level). Its sides get half, its underside none.
-        if (gConstants.padding.x & RASTER_JFG_LINEAR) {
-            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f);
+        if ((gConstants.padding.x & RASTER_JFG_LINEAR) && (jfgF.hifi.y > 0.0f)) {
+            float skyOpen = 1.0f;
+#ifdef JFG_RAY_QUERY
+            if (jfgF.characters.z > 0.5f) {
+                skyOpen = jfgSkyOpen(vertexWorldPos.xyz, float3(0.0f, 1.0f, 0.0f));
+            }
+#endif
+            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f) * skyOpen;
         }
 
         float3 added = float3(0.0f, 0.0f, 0.0f);
@@ -1948,7 +1970,14 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         // (a character's feet) keeps the sky and the painted ambient off it.
         float jfgContact = 1.0f;
         if (gConstants.padding.x & RASTER_JFG_LINEAR) {
-            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f) * (1.0f - jfgProbeShare);
+            float skyOpen = 1.0f;
+#ifdef JFG_RAY_QUERY
+            if ((jfgF.characters.z > 0.5f) && (jfgF.hifi.y > 0.0f) && (jfgProbeShare < 1.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
+                // From the side the view sees (as the contact shadow below): from behind a wall every ray met the wall.
+                skyOpen = jfgSkyOpen(vertexWorldPos.xyz, (dot(jfgFlatNormal, jfgF.viewToWorld[3].xyz - vertexWorldPos.xyz) < 0.0f) ? -jfgFlatNormal : jfgFlatNormal);
+            }
+#endif
+            jfgLightLinear += pow(max(jfgF.sky.rgb, 0.0f), 2.2f) * jfgF.hifi.y * (nb.y * 0.5f + 0.5f) * (1.0f - jfgProbeShare) * skyOpen;
 #ifdef JFG_RAY_QUERY
             if ((jfgF.characters.z > 0.5f) && (jfgCameraDistance < 1200.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
                 const float ContactReach = 45.0f;

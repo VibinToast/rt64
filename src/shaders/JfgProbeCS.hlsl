@@ -155,7 +155,9 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
         light += jfgProbeIrradiance(p, n, f);
         radiance = light * JFG_ALBEDO;
     }
-    else if (dir.y > 0.0f) {
+    // Out of the probe's reach upwards: the sky only if nothing is over it as far as the sky check looks (RasterPS
+    // jfgSkyOpen), or a cave higher than the reach had sky light under its roof.
+    else if ((dir.y > 0.0f) && ((rayDesc.TMax >= 2500.0f) || jfgOpen(probePos + dir * rayDesc.TMax, probePos + dir * 2500.0f))) {
         radiance = hifi ? (pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y) : (f.sky.rgb * f.sky.w);
     }
 
