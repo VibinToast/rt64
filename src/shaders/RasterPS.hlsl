@@ -654,6 +654,11 @@ static float jfgPomSun = 1.0f; // parallax: how much of the sun the surface's ow
 static float3 jfgLightLinear = float3(0.0f, 0.0f, 0.0f); // High Fidelity: light added to the surface, unclamped and linear
 static float3 jfgShadeHue = float3(1.0f, 1.0f, 1.0f); // ... and the hue of its vertex colours, which it multiplies
 static float jfgProbeShare = 0.0f; // ... and how much of its sky light the probes gave
+// ... and what a shiny material mirrors in place of an environment: the sky as much as it is open above (jfgSkyOpen), the
+// fill under a roof (grey, at the level ambient). It mirrored the sky everywhere: in a dark cave the hero's soles, seen
+// edge-on from behind, shone sky blue (owner, 2026-12-10, level 168 at Level ambient 0).
+static float jfgEnvOpen = 1.0f;
+static float jfgEnvFill = 0.0f;
 // JFG PORT: how far up a see-through sheet of the level faces to be taken for water: within 18 degrees. The game's water lies
 // level (its rivers 0.98 and up); at 0.7 (45 degrees) the slanting light shafts of level 92's landing pad passed for water
 // and came out as dark panes of it (2026-12-06). rt64_framebuffer_renderer.cpp's jfgWaterTriangles go by the same.
@@ -769,8 +774,8 @@ float4 jfgNearFire(float3 p, JfgFrame f, out float flicker) {
 
 // How bright High Fidelity's fires' light is now around p, against its average (1): the light the probes gathered is averaged over
 // many frames, so near a fire it would stay still while the fire's own light swings; it takes the same swing, fading out with
-// distance (2026-12-10: the fire's light on a campfire room's walls looked still). The light's swing is 0.35 / 0.45 of the
-// flames' (FramebufferRenderer: lightFlicker against flicker).
+// distance (2026-12-10: the fire's light on a campfire room's walls looked still). fireLight is the light's own swing (1 when
+// the lighting tool holds that light steady).
 float jfgFireLightNow(float3 p, JfgFrame f) {
     float k = 1.0f;
     for (uint i = 0; i < 8; i++) {
@@ -781,10 +786,10 @@ float jfgFireLightNow(float3 p, JfgFrame f) {
         const float4 fire = f.fires[i];
         const float reach = max(fire.w * 6.0f, 500.0f);
         const float w = saturate(1.0f - distance(p, fire.xyz + float3(0.0f, fire.w * 0.5f, 0.0f)) / reach);
-        const float4 row = f.fireFlicker[i / 4];
+        const float4 row = f.fireLight[i / 4];
         const uint c = i % 4;
-        const float flame = (c == 0) ? row.x : ((c == 1) ? row.y : ((c == 2) ? row.z : row.w));
-        k *= lerp(1.0f, 1.0f + (flame - 1.0f) * (0.35f / 0.45f), w);
+        const float light = (c == 0) ? row.x : ((c == 1) ? row.y : ((c == 2) ? row.z : row.w));
+        k *= lerp(1.0f, light, w);
     }
 
     return k;
@@ -1885,6 +1890,8 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             }
 #endif
             jfgLightLinear += jfgSkyLight(skyOpen, levelAmbient, jfgF) * (nb.y * 0.5f + 0.5f);
+            jfgEnvOpen = skyOpen;
+            jfgEnvFill = jfgF.hifi8.w * max(levelAmbient, 0.0f);
         }
 
         float3 added = float3(0.0f, 0.0f, 0.0f);
@@ -2018,6 +2025,8 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             // sky there, and without it the probes' patches showed as dark ones).
             const float up = nb.y * 0.5f + 0.5f;
             jfgLightLinear += jfgSkyLight(skyOpen, 0.0f, jfgF) * up * (1.0f - jfgProbeShare) + jfgSkyLight(0.0f, ambient, jfgF) * up * (1.0f - skyOpen);
+            jfgEnvOpen = skyOpen;
+            jfgEnvFill = jfgF.hifi8.w * max(ambient, 0.0f);
 #ifdef JFG_RAY_QUERY
             if ((jfgF.characters.z > 0.5f) && (jfgCameraDistance < 1200.0f) && (dot(jfgFlatNormal, jfgFlatNormal) > 0.5f)) {
                 const float ContactReach = 45.0f;
@@ -2302,7 +2311,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             const float3 skyLinear = pow(max(jfgFrame[0].sky.rgb, 0.0f), 2.2f);
             const float3 toCamera = normalize(jfgFrame[0].camera.xyz - vertexWorldPos.xyz);
             const float3 mirror = reflect(-toCamera, normalize(jfgShadedNormal));
-            const float3 envColor = skyLinear * lerp(0.25f, 1.0f, saturate(mirror.y * 0.5f + 0.5f));
+            const float3 envColor = (skyLinear * jfgEnvOpen + (jfgEnvFill * (1.0f - jfgEnvOpen)).xxx) * lerp(0.25f, 1.0f, saturate(mirror.y * 0.5f + 0.5f));
             const float rough = sqrt(sqrt(jfgPbrA2));
             const float grazing = pow(1.0f - saturate(dot(toCamera, normalize(jfgShadedNormal))), 5.0f);
             const float3 envFresnel = jfgPbrF0 + (max((1.0f - rough).xxx, jfgPbrF0) - jfgPbrF0) * grazing;

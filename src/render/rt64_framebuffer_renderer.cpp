@@ -172,6 +172,7 @@ std::atomic<float> rt64_jfg_level_fog[6] = { 0.0f, 0.0f, 0.6f, 0.65f, 0.7f, 0.0f
 std::atomic<float> rt64_jfg_hifi_air_ground{ 0.0f };
 std::atomic<float> rt64_jfg_hifi_fire[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 std::atomic<float> rt64_jfg_hifi_fires[32] = {};
+std::atomic<int> rt64_jfg_hifi_indoor{ 0 }; // the level is indoors (a cave, a base): no sky light, no sun, whatever sky it draws
 std::atomic<float> rt64_jfg_hifi_fire_speed{ 1.0f }; // how fast fires flicker (1 = High Fidelity's pace, under 3 swings a second)
 std::atomic<int> rt64_jfg_hifi_fire_count{ 0 };
 static std::atomic<int64_t> jfgFiresSeenAt{ 0 }; // JFG PORT: when a pass with the level last looked for fires (steady clock)
@@ -332,6 +333,21 @@ void rt64_jfg_lighting_params(const float *params, uint32_t count) {
 std::atomic<float> rt64_jfg_level_ambient{ 1.0f }; // a scale on the level's own colours, its ambient light (RasterPS)
 std::atomic<float> rt64_jfg_vignette_strength{ 0.4f };
 std::atomic<float> rt64_jfg_vignette_size{ 0.45f };
+
+// JFG PORT: smooth random noise over time, -1 to 1: a random value at each whole t, eased from one to the next (quintic),
+// so it has no jumps and nothing much faster than about half its rate a second. A fire's flicker is made of it.
+static float jfgFlickerNoise(float t, uint32_t seed) {
+    auto valueAt = [seed](int64_t k) {
+        uint32_t x = uint32_t(k) * 747796405u + seed * 2891336453u + 0x9E3779B9u;
+        x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;
+        return float(x) / 4294967295.0f * 2.0f - 1.0f;
+    };
+    const float whole = floorf(t);
+    const float f = t - whole;
+    const float u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+    const int64_t k = int64_t(whole);
+    return valueAt(k) + (valueAt(k + 1) - valueAt(k)) * u;
+}
 
 namespace RT64 {
     struct JfgMaterialQueue { // JFG PORT: see JfgMaterialImage
@@ -4382,6 +4398,7 @@ namespace RT64 {
         // RSPProcessCS does with vertices.
         const size_t MaxLights = 64, MaxRemovers = 16;
         jfgLights.clear();
+        std::vector<bool> heldSteady; // per light in jfgLights: the lighting tool holds it steady (flag 4), so High Fidelity's fire flicker leaves it
         std::vector<interop::JfgLight> removers; // switched off: after the lights, they take their painted glow away
         for (size_t i = 0; i < lights.size(); i++) {
             const interop::PointLight &l = lights[i];
@@ -4402,6 +4419,7 @@ namespace RT64 {
             }
             else {
                 jfgLights.emplace_back(dst);
+                heldSteady.push_back((l.groupBits & 4U) != 0);
             }
         }
 
@@ -4584,44 +4602,66 @@ namespace RT64 {
             const int fireCount = (fireParam(0) > 0.5f) ? std::clamp(rt64_jfg_hifi_fire_count.load(std::memory_order_relaxed), 0, 8) : 0;
             frame.hifi13 = { float(fireCount), fireParam(1), fireParam(2), fireParam(3) };
             frame.hifi14 = { fireParam(4), fireParam(5), fireParam(6), fireParam(7) };
+            // A fire's flicker, as a real one's: smooth random noise (no repeating waves), most of it slow. Safe for players with
+            // photosensitive epilepsy (owner, 2026-12-10, a dark cave lit only by a campfire: "can cause epilepsy"): the
+            // flash guidance counts swings of 10 % or more of the light faster than 3 a second. The light's slow part
+            // (under about a swing a second) is at most 10 % of it, the middle part (about 1-2 a second) 3 %, and the quick
+            // part (up to about 4 a second) 1 %: nothing near 10 % is ever quicker than a second or so. The flames themselves
+            // (small on screen) swing twice as much. Before: waves up to 2.8 a second at up to 17 % of the light, and the
+            // light moving up to 16 units with them, its shadows sweeping the walls.
             float flicker[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
             float lightFlicker[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
-            const float flickerTime = hifiTime * 2.6f * std::clamp(rt64_jfg_hifi_fire_speed.load(std::memory_order_relaxed), 0.1f, 1.1f);
+            float sway[8][3] = {};
+            const float flickerTime = hifiTime * std::clamp(rt64_jfg_hifi_fire_speed.load(std::memory_order_relaxed), 0.1f, 1.1f);
             for (int i = 0; i < 8; i++) {
                 frame.fires[i] = { rt64_jfg_hifi_fires[i * 4].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 1].load(std::memory_order_relaxed),
                     rt64_jfg_hifi_fires[i * 4 + 2].load(std::memory_order_relaxed), rt64_jfg_hifi_fires[i * 4 + 3].load(std::memory_order_relaxed) };
-                const float phase = fmodf(std::fabs(float(frame.fires[i].x) * 0.013f + float(frame.fires[i].z) * 0.029f), 6.2831853f); // by place, not by number
-                // Gentle (2026-12-05, photosensitivity): the flames within about a fifth of their average and the light they cast
-                // within about a sixth (it was up to 3.7 swings a second and two thirds of the light: the room strobed). n stays
-                // within -0.48 to 0.48. Speed: at 100 % the fastest part swings under 3 times a second (2.6 times the
-                // 2026-12-05 pace, which the owner found too slow next to the game's own flicker, 2026-12-10).
-                const float n = 0.24f * sinf(flickerTime * 2.3f + phase) + 0.16f * sinf(flickerTime * 4.1f + phase * 1.7f) + 0.08f * sinf(flickerTime * 6.7f + phase * 2.9f);
-                flicker[i] = std::max(1.0f + n * 0.45f * fireParam(7), 0.0f);
-                lightFlicker[i] = std::max(1.0f + n * 0.35f * fireParam(7), 0.15f);
+                const uint32_t seed = (uint32_t(int32_t(float(frame.fires[i].x))) * 73856093u) ^ (uint32_t(int32_t(float(frame.fires[i].z))) * 19349663u); // by place, not by number
+                const float slow = jfgFlickerNoise(flickerTime * 1.6f, seed);
+                const float middle = jfgFlickerNoise(flickerTime * 3.5f, seed + 1u);
+                const float quick = jfgFlickerNoise(flickerTime * 8.0f, seed + 2u);
+                const float strength = std::clamp(fireParam(7), 0.0f, 2.0f);
+                lightFlicker[i] = 1.0f + (slow * 0.10f + middle * 0.03f + quick * 0.01f) * std::min(strength, 1.0f);
+                flicker[i] = std::max(1.0f + (slow * 0.20f + middle * 0.06f + quick * 0.02f) * strength, 0.0f);
+                // The light's centre drifts a little with the flames (a few units, slowly), so its pool isn't fixed.
+                const float drift = std::clamp(float(frame.fires[i].w) * 0.03f, 1.5f, 4.0f) * std::min(strength, 1.0f);
+                sway[i][0] = drift * jfgFlickerNoise(flickerTime * 1.2f, seed + 10u);
+                sway[i][1] = drift * 0.5f * jfgFlickerNoise(flickerTime * 1.2f, seed + 11u);
+                sway[i][2] = drift * jfgFlickerNoise(flickerTime * 1.2f, seed + 12u);
             }
 
             frame.fireFlicker[0] = { flicker[0], flicker[1], flicker[2], flicker[3] };
             frame.fireFlicker[1] = { flicker[4], flicker[5], flicker[6], flicker[7] };
-            for (interop::JfgLight &light : jfgLights) {
+            float fireLight[8] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+            for (int i = 0; i < fireCount; i++) {
+                fireLight[i] = lightFlicker[i];
+            }
+
+            for (size_t li = 0; li < jfgLights.size(); li++) {
+                interop::JfgLight &light = jfgLights[li];
                 for (int i = 0; i < fireCount; i++) {
                     const float h = float(frame.fires[i].w);
                     const float dx = float(light.posRadius.x) - float(frame.fires[i].x), dy = float(light.posRadius.y) - (float(frame.fires[i].y) + h * 0.5f), dz = float(light.posRadius.z) - float(frame.fires[i].z);
                     const float reach = std::max(h * 2.0f, 90.0f);
                     if ((dx * dx + dy * dy + dz * dz) < (reach * reach)) {
+                        // Held steady in the lighting tool: left as it is, and the light the probes gathered around this fire
+                        // doesn't swing either (2026-12-10: the owner's Steady on 168's campfire light did nothing under High
+                        // Fidelity).
+                        if ((li < heldSteady.size()) && heldSteady[li]) {
+                            fireLight[i] = 1.0f;
+                            break;
+                        }
+
                         light.colorInner = { float(light.colorInner.x) * lightFlicker[i], float(light.colorInner.y) * lightFlicker[i], float(light.colorInner.z) * lightFlicker[i], float(light.colorInner.w) };
-                        // ... and it sways with the flames (at the flicker's pace), so its pool and the shadows it casts move on
-                        // the walls: with its brightness alone held to a gentle swing, the fire's light on the walls looked still
-                        // under High Fidelity (2026-12-10, a campfire's room).
-                        const float phase = fmodf(std::fabs(float(frame.fires[i].x) * 0.013f + float(frame.fires[i].z) * 0.029f), 6.2831853f);
-                        const float sway = std::clamp(h * 0.12f, 6.0f, 16.0f) * fireParam(7);
-                        light.posRadius = { float(light.posRadius.x) + sway * (0.6f * sinf(flickerTime * 1.9f + phase) + 0.4f * sinf(flickerTime * 3.7f + phase * 2.3f)),
-                            float(light.posRadius.y) + sway * 0.5f * sinf(flickerTime * 2.6f + phase * 1.3f),
-                            float(light.posRadius.z) + sway * (0.6f * sinf(flickerTime * 2.2f + phase * 0.7f) + 0.4f * sinf(flickerTime * 4.3f + phase * 1.9f)),
-                            float(light.posRadius.w) * (1.0f + (lightFlicker[i] - 1.0f) * 0.5f) };
+                        light.posRadius = { float(light.posRadius.x) + sway[i][0], float(light.posRadius.y) + sway[i][1], float(light.posRadius.z) + sway[i][2],
+                            float(light.posRadius.w) * (1.0f + (lightFlicker[i] - 1.0f) * 0.3f) };
                         break;
                     }
                 }
             }
+
+            frame.fireLight[0] = { fireLight[0], fireLight[1], fireLight[2], fireLight[3] };
+            frame.fireLight[1] = { fireLight[4], fireLight[5], fireLight[6], fireLight[7] };
         }
         {
             // JFG PORT: High Fidelity's air, from the level's own fog: as thick at the ground as makes about nine tenths of the view
@@ -4693,9 +4733,15 @@ namespace RT64 {
             // its colour, scaled by the level ambient in RasterPS (jfgSkyLight).
             auto toLinear = [](float c) { return powf(std::max(c, 0.0f), 2.2f); };
             frame.hifi8.w = (toLinear(float(frame.sky.x)) * 0.2126f + toLinear(float(frame.sky.y)) * 0.7152f + toLinear(float(frame.sky.z)) * 0.0722f) * float(frame.hifi.y);
-            if (!skyShown) {
+            // Indoors (the lighting tool's Indoor level): none either, nor the sun, though the level draws a sky (level 168
+            // draws a forest dome behind its cave walls; owner 2026-12-10: "no lighting from the sky for these levels").
+            const bool indoor = rt64_jfg_hifi_indoor.load(std::memory_order_relaxed) != 0;
+            if (!skyShown || indoor) {
                 frame.hifi.y = 0.0f;
                 frame.sky.w = 0.0f;
+            }
+            if (indoor) {
+                frame.hifi.x = 0.0f;
             }
         }
         {

@@ -136,6 +136,7 @@ namespace interop {
         //  24: x = shown as painted (1: the sky's colours are what the screen shows, the tone map and exposure undone),
         //      y = the exposure bias (High Fidelity's Exposure), z = how much the view adapts (Auto exposure, 0-1)
         float4 skyLayers[25];
+        float4 fireLight[2]; // how bright each fire's light is now (1 = its average; 1 too when that light is held steady), four a row
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six
