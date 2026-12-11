@@ -199,6 +199,7 @@ std::atomic<float> rt64_jfg_hifi_auto_exposure{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_sky_tint{ 1.0f }; // JFG PORT: how much of the painted sky's colour the sky light takes (0-1) // JFG PORT: how much the view adapts to its brightness (0-1)
 std::atomic<float> rt64_jfg_hifi_bloom{ 0.3f };
 std::atomic<float> rt64_jfg_hifi_saturation{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_water_dark{ 0.2f }; // High Fidelity water: the least light its deep colour gets
 std::atomic<float> rt64_jfg_hifi_air_glow{ 0.25f }; // the air's glow round the level's lights (1: as before 2026-12-10)
 std::atomic<float> rt64_jfg_hifi_film{ 0.0f }; // the tone curve: 0 the game's colours with highlights rolled off, 1 ACES
 std::atomic<float> rt64_jfg_hifi_gamma{ 1.0f };
@@ -4736,6 +4737,7 @@ namespace RT64 {
             rt64_jfg_hifi_occlusion.load(std::memory_order_relaxed), rt64_jfg_hifi_shine.load(std::memory_order_relaxed) };
         frame.hifi = { rt64_jfg_hifi_sun.load(std::memory_order_relaxed), rt64_jfg_hifi_sky.load(std::memory_order_relaxed), rt64_jfg_hifi_ambient.load(std::memory_order_relaxed),
             ((rt64_jfg_hifi.load(std::memory_order_relaxed) != 0) && (rt64_jfg_float_target.load(std::memory_order_relaxed) != 0)) ? 1.0f : 0.0f };
+        frame.tone.z = std::max(rt64_jfg_hifi_water_dark.load(std::memory_order_relaxed), 0.0f); // the water's least light (RasterPS jfgHifiWater)
         {
             // No sky light where the game draws no sky (a cave, a base, a ship): its light came in through solid roofs and lit
             // them blue as the ambient was turned down (2026-12-10, level 168). Within the last 8 frames, as the sky probe's.
