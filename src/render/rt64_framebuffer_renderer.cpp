@@ -199,6 +199,7 @@ std::atomic<float> rt64_jfg_hifi_auto_exposure{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_sky_tint{ 1.0f }; // JFG PORT: how much of the painted sky's colour the sky light takes (0-1) // JFG PORT: how much the view adapts to its brightness (0-1)
 std::atomic<float> rt64_jfg_hifi_bloom{ 0.3f };
 std::atomic<float> rt64_jfg_hifi_saturation{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_film{ 0.0f }; // the tone curve: 0 the game's colours with highlights rolled off, 1 ACES
 std::atomic<float> rt64_jfg_hifi_gamma{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_lift[3];
 std::atomic<float> rt64_jfg_hifi_gain[3] = { 1.0f, 1.0f, 1.0f };
@@ -1793,6 +1794,7 @@ namespace RT64 {
             interop::BloomCB cb = {};
             cb.saturation = rt64_jfg_hifi_saturation.load(std::memory_order_relaxed);
             cb.gamma = rt64_jfg_hifi_gamma.load(std::memory_order_relaxed);
+            cb.padding4 = std::clamp(rt64_jfg_hifi_film.load(std::memory_order_relaxed), 0.0f, 1.0f); // Film look
             cb.liftR = rt64_jfg_hifi_lift[0].load(std::memory_order_relaxed);
             cb.liftG = rt64_jfg_hifi_lift[1].load(std::memory_order_relaxed);
             cb.liftB = rt64_jfg_hifi_lift[2].load(std::memory_order_relaxed);
@@ -4566,6 +4568,8 @@ namespace RT64 {
 
             // How far auto exposure may brighten (as submitHifiExposure's), for the sky shown as painted to undo it the same.
             frame.skyLayers[24].w = 1.0f + 1.5f * std::clamp(rt64_jfg_level_ambient.load(std::memory_order_relaxed), 0.0f, 1.0f);
+            // ... and which tone curve it goes through (the tone map's Film look).
+            frame.tone = { std::clamp(rt64_jfg_hifi_film.load(std::memory_order_relaxed), 0.0f, 1.0f), 0.0f, 0.0f, 0.0f };
         }
         frame.hifi4 = { hifiTime, hifiCoverage, rt64_jfg_hifi_cloud_thickness.load(std::memory_order_relaxed), rt64_jfg_hifi_wind.load(std::memory_order_relaxed) };
         frame.hifi5 = { std::cos(hifiWindDir), std::sin(hifiWindDir), hifiSkyOn ? 1.0f : 0.0f, rt64_jfg_hifi_cloud_shadows.load(std::memory_order_relaxed) };

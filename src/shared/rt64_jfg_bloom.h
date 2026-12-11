@@ -24,7 +24,7 @@ namespace interop {
         float gamma;        // tone map: colour grade, 1 = none
         float padding2;     // tone map: sharpening after the temporal anti-aliasing (0-1, 0 = none)
         float liftR, liftG, liftB, padding3; // tone map: added to the shadows; padding3: HDR output, peak over paper white (0: SDR)
-        float gainR, gainG, gainB, padding4; // tone map: multiplied
+        float gainR, gainG, gainB, padding4; // tone map: multiplied; padding4: Film look (0 the game's colours, 1 ACES)
         // High Fidelity's sun shafts and lens flare (composite). 128 bytes in all: the most push constants Vulkan promises.
         float sunU, sunV, sunFade, aspect;   // the sun on the screen (0-1 across and down), how much it counts (0: off the
                                              // screen, behind the camera, or not High Fidelity), the picture's width over height

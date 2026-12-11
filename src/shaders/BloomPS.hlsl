@@ -46,6 +46,32 @@ float3 hifiAces(float3 c) {
     return saturate(mul(fromAces, c));
 }
 
+// The game's colours as they are, as without High Fidelity: only light past 0.6 (linear) is rolled off towards white, the
+// colour kept, and light far past white (a flame's core, the sun) goes white. ACES halved a quarter-bright colour and took
+// a third off a half-bright one, and lit only by its own lights (level 168 at Level ambient 0, where the exposure doesn't
+// brighten) the level came out dark and dull next to High Fidelity off (owner, 2026-12-10: "Lighting looks better than high
+// fidelity. Its more vivid").
+float3 hifiVivid(float3 c) {
+    c = max(c, 0.0f);
+    const float m = max(c.r, max(c.g, c.b));
+    const float k = 0.6f;
+    if (m <= k) {
+        return c;
+    }
+
+    const float t = k + (1.0f - k) * (1.0f - exp(-(m - k) / (1.0f - k)));
+    return lerp(c * (t / m), t.xxx, 0.8f * saturate((m - 1.0f) / 3.0f));
+}
+
+// The tone curve: film 0 the game's colours (hifiVivid), 1 ACES, between the two blended (the lighting tool's Film look).
+float3 hifiTone(float3 c, float film) {
+    if (film <= 0.0f) {
+        return hifiVivid(c);
+    }
+
+    return (film >= 1.0f) ? hifiAces(c) : lerp(hifiVivid(c), hifiAces(c), film);
+}
+
 #if defined(BLOOM_COMPOSITE)
 // The bloom buffer at a place on the screen (0-1), bilinear.
 float3 bloomAt(float2 at, int2 maxP) {
@@ -191,15 +217,16 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
 #elif defined(BLOOM_TONEMAP)
     // Scene light -> display colour; the HUD then draws over it as it always did.
     const float3 scene = loadInput(p);
-    float3 c = hifiAces(scene);
+    const float film = gConstants.padding4;
+    float3 c = hifiTone(scene, film);
     const float sdrLuma = dot(c, float3(0.2126f, 0.7152f, 0.0722f));
     // Sharpening after the temporal anti-aliasing (padding2: 0-1), which softens textures a little: contrast-adaptive, the
     // way AMD's CAS does it, so edges that are already sharp and flat areas are left as they are.
     if (gConstants.padding2 > 0.0f) {
-        const float3 north = hifiAces(loadInput(clamp(p + int2(0, -1), int2(0, 0), maxP)));
-        const float3 south = hifiAces(loadInput(clamp(p + int2(0, 1), int2(0, 0), maxP)));
-        const float3 west = hifiAces(loadInput(clamp(p + int2(-1, 0), int2(0, 0), maxP)));
-        const float3 east = hifiAces(loadInput(clamp(p + int2(1, 0), int2(0, 0), maxP)));
+        const float3 north = hifiTone(loadInput(clamp(p + int2(0, -1), int2(0, 0), maxP)), film);
+        const float3 south = hifiTone(loadInput(clamp(p + int2(0, 1), int2(0, 0), maxP)), film);
+        const float3 west = hifiTone(loadInput(clamp(p + int2(-1, 0), int2(0, 0), maxP)), film);
+        const float3 east = hifiTone(loadInput(clamp(p + int2(1, 0), int2(0, 0), maxP)), film);
         const float3 lo = min(c, min(min(north, south), min(west, east)));
         const float3 hi = max(c, max(max(north, south), max(west, east)));
         const float3 room = saturate(min(lo, 1.0f - hi) / max(hi, 1e-4f));
@@ -217,7 +244,7 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
     // scaled by as much.
     if (gConstants.padding3 > 1.0f) {
         const float k = gConstants.padding3;
-        const float wideLuma = dot(hifiAces(scene / k) * k, float3(0.2126f, 0.7152f, 0.0722f));
+        const float wideLuma = dot(hifiTone(scene / k, film) * k, float3(0.2126f, 0.7152f, 0.0722f));
         const float lift = max(wideLuma / max(sdrLuma, 1e-4f), 1.0f);
         c *= lerp(1.0f, lift, smoothstep(0.45f, 0.75f, sdrLuma));
         return float4(hifiLinearToSrgbWide(c), 1.0f);

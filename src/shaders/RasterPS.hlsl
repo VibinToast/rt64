@@ -2089,7 +2089,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
 
         const float3 own = shadeColor.rgb * ambient * painted;
         if (gConstants.padding.x & RASTER_JFG_LINEAR) {
-            jfgShadeHue = shadeColor.rgb / max(shadePeak, 0.05f);
+            // The light added takes the level's own colours' hue only as much as Light tint says (below), as with High Fidelity
+            // off: always multiplied by it, the cave walls of level 168, painted dark (their colour over 0.05 when darker),
+            // took a quarter of a lamp's light and lost its orange (owner, 2026-12-10: "Lighting looks better than high
+            // fidelity. Its more vivid").
+            jfgShadeHue = float3(1.0f, 1.0f, 1.0f);
             // The ambient's strength is a linear scale, so it goes through the conversion's curve.
             shadeColor.rgb = saturate(max(own - removed, own * 0.2f) * pow(jfgF.hifi.z * jfgContact, 1.0f / 2.2f));
             // The game's lights add to its own colours there as the game adds them, in its colours, and the sum becomes light:
@@ -2145,8 +2149,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         float albedoAlpha;
         colorCombiner.run(ccInputs, albedoColor, albedoAlpha);
         jfgAlbedo = pow(saturate(albedoColor.rgb), 2.2f);
-        // A see-through layer (water) gets the light on what's under it too: it would count twice at full strength.
-        if (Blender::usesAlphaBlend(otherMode)) {
+        // A see-through layer (water) gets the light on what's under it too: it would count twice at full strength. Only
+        // where it is see-through: the level's solid ground and walls drawn with blending on (level 168's cave) got a third
+        // of the light and came out far darker than with High Fidelity off (owner, 2026-12-10: "Lighting looks better than
+        // high fidelity. Its more vivid").
+        if (Blender::usesAlphaBlend(otherMode) && (combinerColor.a < 0.95f)) {
             jfgAlbedo *= 0.35f;
         }
     }

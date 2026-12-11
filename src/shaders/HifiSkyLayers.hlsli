@@ -50,6 +50,21 @@ float3 jfgUntonemap(float3 shown) {
     return max(mul(toAcesInv, x), -2.0f);
 }
 
+// ... and for BloomPS's hifiTone at a Film look (0 the game's colours: hifiVivid, the identity below 0.6 and its shoulder
+// undone above; 1 ACES; between, the two blended).
+float3 jfgUntone(float3 shown, float film) {
+    shown = max(shown, 0.0f);
+    const float m = max(shown.r, max(shown.g, shown.b));
+    const float k = 0.6f;
+    float3 vivid = shown;
+    if (m > k) {
+        const float x = k - (1.0f - k) * log(max(1.0f - (min(m, 0.99f) - k) / (1.0f - k), 1e-4f));
+        vivid = shown * (x / m);
+    }
+
+    return (film <= 0.0f) ? vivid : (film >= 1.0f) ? jfgUntonemap(shown) : lerp(vivid, jfgUntonemap(shown), film);
+}
+
 float jfgSmooth01(float x) {
     x = saturate(x);
     return x * x * (3.0f - 2.0f * x);
