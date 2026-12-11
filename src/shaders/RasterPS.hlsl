@@ -2029,7 +2029,10 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
                 // No shadow rays for a light too weak here to show one (JFG_RAY_QUERY: they cost).
                 const float strength = max(light.colorInner.r, max(light.colorInner.g, light.colorInner.b)) * reach;
                 const float visibility = ((strength > 0.004f) || (jfgFrame[0].rays.w < 0.5f)) ? jfgShadowVisibility(vertexWorldPos.xyz, jfgFlatNormal, light, darkness) : 1.0f;
-                const float3 lit = light.colorInner.rgb * reach * visibility;
+                // An object's own light on that unlit object (the pickup in its glow): white at its brightness, so the object
+                // shows its own colours as the game draws it, not tinted (owner, 2026-12-11: "the crates are now blue tinted").
+                const float3 lightColour = (light.shadow.w > 1.5f) ? max(light.colorInner.r, max(light.colorInner.g, light.colorInner.b)).xxx : light.colorInner.rgb;
+                const float3 lit = lightColour * reach * visibility;
                 if (gConstants.padding.x & RASTER_JFG_LINEAR) {
                     litGamma += lit * lerp(1.0f, towards, facing) * relief;
                 }
