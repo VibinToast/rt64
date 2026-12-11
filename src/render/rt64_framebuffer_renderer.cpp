@@ -4744,7 +4744,10 @@ namespace RT64 {
             // No sky light where the game draws no sky (a cave, a base, a ship): its light came in through solid roofs and lit
             // them blue as the ambient was turned down (2026-12-10, level 168). Within the last 8 frames, as the sky probe's.
             static const bool skyLightAlways = getenv("RT64_JFG_SKY_LIGHT_ALWAYS") != nullptr; // for comparing
-            const bool skyShown = skyLightAlways || ((jfgSkyDrawnFrame != 0) && ((jfgFrame - jfgSkyDrawnFrame) <= 8U));
+            // While the game rains it is outdoors, sky or not: the rainy swamps draw no dome, and as caves they lost their sky light,
+            // their rain and their lit air (2026-12-11, level 121; rain[1] is the game's own rain, the Weather page's added).
+            const bool raining = (rt64_jfg_hifi_rain[0].load(std::memory_order_relaxed) > 0.5f) && (rt64_jfg_hifi_rain[1].load(std::memory_order_relaxed) > 0.001f);
+            const bool skyShown = skyLightAlways || raining || ((jfgSkyDrawnFrame != 0) && ((jfgFrame - jfgSkyDrawnFrame) <= 8U));
             // Under a roof (or with no sky at all) an even fill takes the sky light's place in High Fidelity: as bright, without
             // its colour, scaled by the level ambient in RasterPS (jfgSkyLight).
             auto toLinear = [](float c) { return powf(std::max(c, 0.0f), 2.2f); };
