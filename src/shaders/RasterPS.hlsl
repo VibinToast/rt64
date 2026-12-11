@@ -313,8 +313,10 @@ float jfgRaySoft(float3 p, float3 n, float3 target, float gap, float radius) {
     const float3 helper = (abs(dir.y) < 0.99f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
     const float3 right = normalize(cross(helper, dir));
     const float3 up = cross(dir, right);
-    // High Fidelity: the same pattern at every pixel until there's temporal anti-aliasing to smooth the noise (it read as grain).
-    const float turn = (jfgFrame[0].hifi.w > 0.5f) ? 0.0f : (jfgNoise(jfgPixel, jfgFrame[0].rays.z) * 6.2831853f);
+    // High Fidelity: the same pattern at every pixel unless its temporal anti-aliasing smooths the noise (without, it read as
+    // grain); with it, turned per pixel and frame, so a wide soft edge (its bigger lights) blends instead of showing sixteen
+    // stepped copies of the shadow.
+    const float turn = ((jfgFrame[0].hifi.w > 0.5f) && (jfgFrame[0].taa.z < 0.5f)) ? 0.0f : (jfgNoise(jfgPixel, jfgFrame[0].rays.z) * 6.2831853f);
     float lit = 0.0f;
     float count = 0.0f;
     for (uint i = 0; i < 16; i++) {
