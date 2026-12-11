@@ -137,12 +137,14 @@ void VSMain(in uint id : SV_VertexID, out float4 oPosition : SV_POSITION, out fl
         }
     }
     else if (f.hifi14.z > 0.0f) {
-        // Heat haze: one card above the flames, facing the camera, upright: from their tips (0.8 of their height) to 2.4.
-        // It started a third of the way up and lay over the flames (owner, 2026-12-10: "its ontop of the flame and too strong").
-        centre = base + float3(0.0f, tall * 1.6f, 0.0f);
+        // Heat haze: one card facing the camera, upright, from the flames' base (the emitter) to 2.3 of their height: round
+        // the flames and on up above them. Over the tips only, it showed above the flame and not round it (owner,
+        // 2026-12-10: "It only distorts above the flame, not around it from emitter point"); earlier, from a third of the
+        // way up at 12 pixels, it was "ontop of the flame and too strong".
+        centre = base + float3(0.0f, tall * 1.1f, 0.0f);
         axisX = normalize(float3(right.x, 0.0f, right.z) + 1e-4f);
         axisY = float3(0.0f, 1.0f, 0.0f);
-        halfSize = float2(tall * 0.4f, tall * 0.8f);
+        halfSize = float2(tall * 0.6f, tall * 1.2f);
         color = float4(f.hifi14.z, 0.0f, 0.0f, 0.0f);
         kind = 3.0f;
     }
@@ -196,10 +198,14 @@ float4 PSMain(in float4 pos : SV_POSITION, in float4 color : COLOR0, in float2 u
         return float4((color.rgb * air.a + air.rgb) * alpha, alpha);
     }
     else {
-        // Heat haze: what is behind, shifted by rising wobbles, strongest in the middle and fading out at the edges and over
-        // the flames below. Only the difference is added, so what is drawn there already (the flames) stays.
-        // Full from just above the tips (uv.y -0.45, 1.25 of the flames' height), fading out towards the top.
-        const float mask = saturate(1.0f - uv.x * uv.x) * smoothstep(-1.0f, -0.45f, uv.y) * (1.0f - smoothstep(0.0f, 1.0f, uv.y));
+        // Heat haze: what is behind, shifted by rising wobbles, strongest in the middle and fading out at the edges and
+        // towards the top. Only the difference is added, so what is drawn there already (the flames) stays.
+        // From the emitter (uv.y -1 is a tenth of the flames' height below their base, full by their base), as wide as the
+        // flames there and widening as it rises (a cone of hot air), fading out from their tips' height up.
+        const float rise = saturate((uv.y + 1.0f) * 0.5f);
+        const float wide = lerp(0.6f, 1.0f, rise);
+        const float across = uv.x / wide;
+        const float mask = saturate(1.0f - across * across) * smoothstep(-1.0f, -0.88f, uv.y) * (1.0f - smoothstep(0.0f, 1.0f, uv.y));
         if (f.hifi12.y == 20.0f) { // JFG_HIFI_WATER_DEBUG=20: where the haze is (red), green when the scene's copy is there
             return float4(mask * 0.5f, picture ? 0.5f : 0.0f, 0.0f, 0.0f);
         }
