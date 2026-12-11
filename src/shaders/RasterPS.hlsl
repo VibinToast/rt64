@@ -1234,7 +1234,7 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
     return float4(0.0f, 0.0f, 0.0f, 0.0f);
 }
 
-float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbient) {
+float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbient, float3 lampShine) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
     jfgWaterPicture.GetDimensions(width, height);
@@ -1409,8 +1409,15 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // drop-off beside a walkway read as a hole cut in the water with hard straight edges.
     // Where nothing shows through there is no bed to go by: about what the level's own light leaves on a plain bed.
     const float bedLight = lerp(dot(below, float3(0.2126f, 0.7152f, 0.0722f)), 0.3f * pow(levelAmbient, 2.2f) * max(f.hifi.z, 0.0f), gone);
-    const float3 deepLight = max(skyLight + sunLight * saturate(f.sunDir.y) * 0.35f, (bedLight * 0.9f).xxx);
-    const float3 deep = lerp(f.hifi10.rgb * deepLight * 0.8f * swell, tint * 0.35f, f.hifi10.w);
+    // ... and the level's own lights on the surface: lamps and torches light the water as they light the ground. By the sky and
+    // the sun alone, a cave's water (an Indoor level has neither) was black beside lamp-lit banks, where the game's own water
+    // shows grey (owner, 2026-12-10: "can we have water be more visible even in lower lighting").
+    const float3 deepLight = max(max(skyLight + sunLight * saturate(f.sunDir.y) * 0.35f, (bedLight * 0.9f).xxx), jfgLightLinear);
+    float3 deep = lerp(f.hifi10.rgb * deepLight * 0.8f * swell, tint * 0.35f, f.hifi10.w);
+    // In the dark (little light of its own from the sky, the sun or the bed) the game's own water shows as it is lit there, as
+    // with High Fidelity off, rippling with the swell: the deep colour times next to no light left a cave's river black.
+    const float ownLight = dot(deepLight, float3(0.2126f, 0.7152f, 0.0722f));
+    deep = lerp(deep, tint * swell, (1.0f - smoothstep(0.0f, 0.1f, ownLight)) * (1.0f - f.hifi10.w));
     float3 body = below * through + deep * (1.0f - through);
     // The ripples' own light and shade, faintly: their sides towards the sun let more of it in. Without it a calm surface over
     // a plain bed, mirroring nothing, doesn't show at all.
@@ -1461,6 +1468,9 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     }
 
     float3 result = lerp(body, mirrored, fresnel);
+    // The lamps' own shine on it, as on the ground (the water takes the pixel's place, so the shine added before is gone):
+    // their glints on the ripples. Twice the ground's: water is a mirror.
+    result += pow(max(lampShine, 0.0f), 2.2f) * 2.0f; // the shine is in the game's gamma (added before the picture turns linear)
 
     // The shore. Where the bed rises to the surface the water thins out to nothing: its colour, its mirror image and its
     // ripples fade over the last few units of depth (they used to start at full strength at the waterline, a hard straight
@@ -2461,7 +2471,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
         else if (jfgHifiWaterHere) {
             // It replaces what is behind it with the copy of the scene it read, so it covers fully; the game's colour is its tint.
-            resultColor.rgb = jfgHifiWater(vertexWorldPos.xyz, vertexPosition.xy, resultColor.rgb, float(gConstants.padding.x >> 24) / 128.0f);
+            resultColor.rgb = jfgHifiWater(vertexWorldPos.xyz, vertexPosition.xy, resultColor.rgb, float(gConstants.padding.x >> 24) / 128.0f, jfgSpecular);
             resultAlpha.a = 1.0f;
         }
 

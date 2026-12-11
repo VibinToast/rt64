@@ -88,7 +88,12 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
     const float hg = (1.0f - g * g) / pow(max(1.0f + g * g - 2.0f * g * cosAngle, 1e-4f), 1.5f); // x 4 pi: 1 when even
     const float phase = lerp(1.0f, hg, 0.6f);
     const float3 skyLinear = pow(max(f.sky.rgb, 0.0f), 2.2f) * f.hifi.y;
-    const float3 ambient = lerp(f.hifi16.rgb * max(dot(skyLinear, float3(0.3f, 0.59f, 0.11f)) * 2.0f, 0.15f), skyLinear, 0.35f);
+    // With no sky light (an Indoor level, or no sky drawn) the air has none either, only the level's lights' glow below: lit at
+    // least as 15 % of its colour, a cave lit by lamps alone had a pale grey-blue veil over it, thickest at the floor where the
+    // hero stands (owner, 2026-12-10, level 168: "what is this fog in high fidelity … The fog makes it look bad").
+    // JFG_HIFI_AIR_DEBUG=5 keeps that floor (to compare).
+    const float airFloor = ((f.hifi.y > 0.0f) || (f.hifi18.z == 5.0f)) ? 0.15f : 0.0f;
+    const float3 ambient = lerp(f.hifi16.rgb * max(dot(skyLinear, float3(0.3f, 0.59f, 0.11f)) * 2.0f, airFloor), skyLinear, 0.35f);
     const bool rays = (gConstants.flags & 1u) != 0;
 
     float3 scattered = 0.0f;
@@ -124,7 +129,9 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             const float d = distance(p, l.posRadius.xyz);
             if (d < l.posRadius.w) {
                 const float fall = 1.0f - d / l.posRadius.w;
-                light += pow(max(l.colorInner.rgb, 0.0f), 2.2f) * fall * fall * 2.0f;
+                // Times the Air tab's Glow round lights (tone.y, 0.25 by default): at the old 2, low down in level 168's lamp-lit
+                // cave, where the air is thickest, it lit the air into a pale fog over everything (owner, 2026-12-10).
+                light += pow(max(l.colorInner.rgb, 0.0f), 2.2f) * fall * fall * 2.0f * f.tone.y;
             }
         }
 

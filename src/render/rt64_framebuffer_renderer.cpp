@@ -199,6 +199,7 @@ std::atomic<float> rt64_jfg_hifi_auto_exposure{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_sky_tint{ 1.0f }; // JFG PORT: how much of the painted sky's colour the sky light takes (0-1) // JFG PORT: how much the view adapts to its brightness (0-1)
 std::atomic<float> rt64_jfg_hifi_bloom{ 0.3f };
 std::atomic<float> rt64_jfg_hifi_saturation{ 1.0f };
+std::atomic<float> rt64_jfg_hifi_air_glow{ 0.25f }; // the air's glow round the level's lights (1: as before 2026-12-10)
 std::atomic<float> rt64_jfg_hifi_film{ 0.0f }; // the tone curve: 0 the game's colours with highlights rolled off, 1 ACES
 std::atomic<float> rt64_jfg_hifi_gamma{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_lift[3];
@@ -3423,7 +3424,13 @@ namespace RT64 {
                 rt64_jfg_level_fog[5].store(0.0f, std::memory_order_relaxed);
             }
 
-            if (jfgZMin[1] < jfgZMax[1]) {
+            // JFG_HIFI_AIR_GROUND=<height>: the air's lowest ground fixed there (tests: a fly camera far from the hero sees other
+            // segments, whose ground is far lower than what the hero's own view has).
+            static const char *const airGroundEnv = getenv("JFG_HIFI_AIR_GROUND");
+            if (airGroundEnv != nullptr) {
+                rt64_jfg_hifi_air_ground.store(float(atof(airGroundEnv)), std::memory_order_relaxed);
+            }
+            else if (jfgZMin[1] < jfgZMax[1]) {
                 rt64_jfg_hifi_air_ground.store(jfgZMin[1], std::memory_order_relaxed);
             }
         }
@@ -4690,6 +4697,7 @@ namespace RT64 {
                 fogLinear(ownColour ? rt64_jfg_hifi_air_own[2].load(std::memory_order_relaxed) : rt64_jfg_level_fog[3].load(std::memory_order_relaxed)),
                 fogLinear(ownColour ? rt64_jfg_hifi_air_own[3].load(std::memory_order_relaxed) : rt64_jfg_level_fog[4].load(std::memory_order_relaxed)), airParam(3) };
             frame.hifi17 = { std::clamp(airParam(4), 0.0f, 0.9f), reach, extraDensity, airOn ? 1.0f : 0.0f }; // z: the extra air, as thick at every height
+            frame.tone.y = std::max(rt64_jfg_hifi_air_glow.load(std::memory_order_relaxed), 0.0f); // the glow round the level's lights (JfgFogCS)
             frame.hifi18 = { levelFog ? fogStart : 0.0f, levelFog ? fogEnd : 0.0f, (hifiAirDebugEnv != nullptr) ? float(atof(hifiAirDebugEnv)) : 0.0f, 0.0f };
             // The horizon blend (JfgAir.hlsli): with the air on, as the air itself.
             const float horizonAmount = rt64_jfg_hifi_horizon[0].load(std::memory_order_relaxed);
