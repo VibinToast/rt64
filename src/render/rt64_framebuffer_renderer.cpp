@@ -897,6 +897,10 @@ namespace RT64 {
         const bool jfgDebugShadow = rt64_jfg_debug_shadow.load(std::memory_order_relaxed) != 0;
         const float jfgFacing = rt64_jfg_facing.load(std::memory_order_relaxed);
         const uint32_t jfgShadows = uint32_t(std::clamp(rt64_jfg_shadows.load(std::memory_order_relaxed), 0.0f, 1.0f) * 255.0f + 0.5f);
+        // High Fidelity: five eighths as dark. Its light curve and tone map make a shadow much darker than with it off: at
+        // the default 80% a torch's shadow kept a quarter of the floor's brightness (High Fidelity off: a third to a half),
+        // nearly black (owner, 2026-12-11, level 168: "the shadows by default are too strong").
+        const uint32_t jfgShadowsHifi = (jfgShadows * 5U + 4U) / 8U;
         const uint32_t jfgAmbient = uint32_t(std::clamp(rt64_jfg_level_ambient.load(std::memory_order_relaxed), 0.0f, 1.99f) * 128.0f + 0.5f);
         const bool jfgPixelLights = (rt64_jfg_pixel_lights.load(std::memory_order_relaxed) != 0) && ((jfgLightCount + jfgRemoverCount) > 0);
         RenderDescriptorSet *descRealFbSet = framebuffer.descRealFbSet->get();
@@ -2306,7 +2310,7 @@ namespace RT64 {
                     (jfgDebugNormal ? RASTER_JFG_DEBUG_NORMAL : 0) | (hifiLinear ? RASTER_JFG_LINEAR : 0) | (hifiAirAfter ? RASTER_JFG_AIR : 0) |
                     (jfgDebugShadow ? RASTER_JFG_DEBUG_SHADOW : 0) | ((jfgWaterSide & JfgUnderWaterDraw) ? RASTER_JFG_UNDER : 0) |
                     ((jfgWaterSide & JfgOverWaterDraw) ? RASTER_JFG_OVER : 0) | ((jfgWaterSide & JfgSolidPartDraw) ? RASTER_JFG_SOLID : 0) |
-                    ((jfgWaterSide & JfgFaintPartDraw) ? RASTER_JFG_FAINT : 0) | (jfgShadows << 16) | (jfgAmbient << 24); // JFG PORT: see RasterVS, RasterPS
+                    ((jfgWaterSide & JfgFaintPartDraw) ? RASTER_JFG_FAINT : 0) | ((hifiLinear ? jfgShadowsHifi : jfgShadows) << 16) | (jfgAmbient << 24); // JFG PORT: see RasterVS, RasterPS
                 // JFG PORT: High Fidelity's anti-aliasing: characters and objects (not the level) that write depth say how they moved.
                 if (hifiTaaWanted && hifiScene && hifiLinear && (hifiTaaMotion != nullptr) && depthWrite && !triangles.jfgLevel &&
                     (drawCall.type == InstanceDrawCall::Type::IndexedTriangles)) {
