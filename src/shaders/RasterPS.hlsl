@@ -18,6 +18,7 @@
 
 // JFG PORT: the frame's lights for the per-pixel level lighting (FramebufferRenderer::setJfgLights), padding.y of them.
 StructuredBuffer<JfgLight> jfgLights : register(t69, space0);
+static float3 jfgGrazeNormal = float3(0.0f, 0.0f, 0.0f); // the level's smooth normal where it is lit (jfgRayGraze)
 // ... and how the frame's characters and objects are lit, by slot (FramebufferRenderer::setJfgLights).
 StructuredBuffer<JfgObjectLight> jfgObjects : register(t72, space0);
 // ... and what the lighting needs once per frame: camera, directional light, materials, shadow fade.
@@ -279,8 +280,13 @@ float jfgSunRayLit(float3 p, float3 n, float3 dir, float reach, JfgFrame f) {
 // How much a ray-traced shadow counts for light reaching p's surface (n) from target: fading out as the light comes in
 // along the surface. Rays skimming the level's low-poly ground catch its own bumps and folds, which threw triangles of
 // shadow across it (the shadow maps' depth bias hid them).
+// The level's smooth normal where it is lit (RasterPS sets it; zero elsewhere): what decides that a surface turns away from a
+// light. By each triangle's flat normal, a rounded rock's polygons went lit and black by turns in a cave's lamplight, where
+// High Fidelity off (shadow maps, no such cut) shades it smoothly (owner, 2026-12-10, level 168: "inconsistent shadows on
+// polygons on the walls"). The rays still start off the flat side (jfgRayLit).
 float jfgRayGraze(float3 p, float3 n, float3 target) {
-    return saturate((dot(n, normalize(target - p)) - 0.05f) * 5.0f);
+    const float3 g = (dot(jfgGrazeNormal, jfgGrazeNormal) > 0.5f) ? jfgGrazeNormal : n;
+    return saturate((dot(g, normalize(target - p)) - 0.05f) * 5.0f);
 }
 
 // The pixel being shaded (RasterPS sets it), for the sampling pattern, and how far from the camera it is.
@@ -1997,6 +2003,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         const float3 nb = jfgHasNormalMap ? jfgMappedNormal(jfgNormal, jfgDpdx, jfgDpdy, ddxVertexUV, ddyVertexUV, jfgNormalMap.rgb, jfgF.maps.x)
             : jfgDetailNormal(jfgNormal, jfgDpdx, jfgDpdy, jfgLumDeriv, jfgHeight * (jfgUnlitObject ? jfgF.extra.x : 1.0f));
         jfgShadedNormal = nb;
+        jfgGrazeNormal = jfgNormal; // turned away from a light by the smooth normal (jfgRayGraze)
         float3 added = float3(0.0f, 0.0f, 0.0f);
         float painted = 1.0f; // how much of the level's own colours a shadow (and the detail) leaves
         float3 litGamma = float3(0.0f, 0.0f, 0.0f); // High Fidelity: the lights, in the game's colours, until they meet its own
