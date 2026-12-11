@@ -1873,7 +1873,10 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     float3 jfgSpecular = float3(0.0f, 0.0f, 0.0f);
     // JFG PORT: High Fidelity: a surface with a material map is shaded physically: roughness from the map, widened where
     // the surface direction changes fast across a pixel so highlights don't sparkle (Kaplanyan's specular anti-aliasing).
-    jfgPbr = ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && jfgHasSpecularMap;
+    // Only with the Materials tab's Physical shine (tone.w, off by default): the owner likes the shine as without High
+    // Fidelity, which the maps' surfaces otherwise get here too (owner, 2026-12-10, level 168: "the shine still looks
+    // different, make it match modern").
+    jfgPbr = ((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && jfgHasSpecularMap && (jfgF.tone.w > 0.5f);
     const float jfgMetal = jfgPbr ? jfgSpecularMap.b : 0.0f;
     const float jfgMapAO = jfgPbr ? lerp(1.0f, jfgSpecularMap.a, jfgF.hifi3.z) : 1.0f;
     // How much wider every highlight gets where the bumps change across a pixel (Kaplanyan's specular anti-aliasing): a tight
@@ -2248,8 +2251,8 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
             return false;
         }
     }
-    if (!jfgPbr) {
-        resultColor.rgb += jfgSpecular; // JFG PORT: shine goes on top of the texture, not into it
+    if (!jfgPbr && ((gConstants.padding.x & RASTER_JFG_LINEAR) == 0)) {
+        resultColor.rgb += jfgSpecular; // JFG PORT: shine goes on top of the texture, not into it (High Fidelity: below)
     }
 
     resultColor.rgb += jfgEmission * jfgFrame[0].maps.z; // JFG PORT: ... and so does an emission map's light
@@ -2378,6 +2381,13 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         const float3 c = max(resultColor.rgb, 0.0f);
         resultColor.rgb = lerp(c / 12.92f, pow((c + 0.055f) / 1.055f, 2.4f), step(0.04045f, c));
         resultColor.rgb += jfgAlbedo * jfgLightLinear;
+        // The shine as without High Fidelity: on top of the lit colour as it shows. Added to the unlit colour before it turned
+        // linear, as before, it shrank with it: on a dark cave wall a third of the shine without High Fidelity (owner,
+        // 2026-12-10, level 168: "the shine still looks different, make it match modern").
+        if (!jfgPbr && any(jfgSpecular > 0.0f)) {
+            resultColor.rgb = pow(pow(max(resultColor.rgb, 0.0f), 1.0f / 2.2f) + jfgSpecular, 2.2f);
+        }
+
         if (jfgPbr) {
             // Metals have no diffuse colour, and the map's occlusion dims what isn't direct light; the sky's reflection
             // stands in for an environment (the sky's colour, less towards the ground, rougher means duller).
