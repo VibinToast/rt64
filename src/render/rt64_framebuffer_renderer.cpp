@@ -4422,7 +4422,9 @@ namespace RT64 {
             dst.posRadius = { l.position.x - l.direction.x * back, l.position.y - l.direction.y * back, l.position.z - l.direction.z * back,
                 l.attenuationRadius };
             dst.colorInner = { l.diffuseColor.x, l.diffuseColor.y, l.diffuseColor.z, l.pointRadius };
-            dst.shadow = { 0.0f, 0.0f, 0.0f, (l.groupBits & 1U) ? 1.0f : 0.0f }; // w: casts no shadows
+            // w: 0 casts shadows, 1 casts none, 2 lights characters and objects only, not the level (none either): a light the
+            // game gives an object, as a pickup's (the port's flag 8; RasterPS, JfgFogCS, JfgProbeCS jfgLightsLevel).
+            dst.shadow = { 0.0f, 0.0f, 0.0f, (l.groupBits & 8U) ? 2.0f : ((l.groupBits & 1U) ? 1.0f : 0.0f) };
             if (l.groupBits & 2U) {
                 if (removers.size() < MaxRemovers) {
                     removers.emplace_back(dst);
@@ -4462,7 +4464,7 @@ namespace RT64 {
         float nextDistance = -1.0f;
         for (interop::JfgLight &light : jfgLights) {
             const bool noShadows = float(light.shadow.w) > 0.5f; // set by the lighting tool
-            light.shadow = { 0.0f, 0.0f, 0.0f, noShadows ? 1.0f : 0.0f }; // w kept for ray-traced shadows
+            light.shadow = { 0.0f, 0.0f, 0.0f, (float(light.shadow.w) > 1.5f) ? 2.0f : (noShadows ? 1.0f : 0.0f) }; // w kept for ray-traced shadows and objects only
             if ((float(light.posRadius.w) <= 1.0f) || noShadows) {
                 continue;
             }

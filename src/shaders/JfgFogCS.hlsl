@@ -127,7 +127,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         for (uint i = 0; i < min(gConstants.lightCount, uint(AIR_LIGHTS)); i++) {
             const JfgLight l = jfgLights[i];
             const float d = distance(p, l.posRadius.xyz);
-            if (d < l.posRadius.w) {
+            if ((d < l.posRadius.w) && (l.shadow.w < 1.5f)) { // not an object's own light (shadow.w 2: a pickup's)
                 const float fall = 1.0f - d / l.posRadius.w;
                 // Times the Air tab's Glow round lights (tone.y, off by default): at the old 2, low down in level 168's lamp-lit
                 // cave, where the air is thickest, it lit the air into a pale fog over everything (owner, 2026-12-10).

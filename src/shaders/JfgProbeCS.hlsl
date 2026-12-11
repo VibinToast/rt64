@@ -126,6 +126,9 @@ void CSMain(uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID) {
         float3 light = float3(0.0f, 0.0f, 0.0f);
         for (uint l = 0; l < gConstants.lightCount; l++) {
             const JfgLight jl = jfgLights[l];
+            if (jl.shadow.w > 1.5f) {
+                continue; // an object's own light (a pickup's): characters and objects only, not the level
+            }
             const float radius = jl.posRadius.w;
             const float3 toLight = jl.posRadius.xyz - hit;
             const float d = length(toLight);

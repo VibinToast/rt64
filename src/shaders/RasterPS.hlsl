@@ -1424,7 +1424,7 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     for (uint li = 0; li < lampCount; li++) {
         const JfgLight lamp = jfgLights[li];
         const float lampDistance = distance(lamp.posRadius.xyz, surface);
-        if (lampDistance < lamp.posRadius.w) {
+        if ((lampDistance < lamp.posRadius.w) && (lamp.shadow.w < 1.5f)) { // not an object's own light (a pickup's)
             const float inner = min(lamp.colorInner.w, lamp.posRadius.w - 1.0f);
             lampLight += pow(max(lamp.colorInner.rgb * saturate((lamp.posRadius.w - lampDistance) / (lamp.posRadius.w - inner)), 0.0f), 2.2f);
         }
@@ -2012,6 +2012,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         float3 litGamma = float3(0.0f, 0.0f, 0.0f); // High Fidelity: the lights, in the game's colours, until they meet its own
         for (uint i = 0; i < lightCount; i++) {
             const JfgLight light = jfgLights[i];
+            // A light the game gives an object (shadow.w 2: a pickup's) lights objects, not the level: it turned the walls
+            // round every ammo pickup cyan (owner, 2026-12-11, level 168). An object drawn unlit (the pickup) keeps it.
+            if ((light.shadow.w > 1.5f) && !jfgUnlitObject) {
+                continue;
+            }
             const float radius = light.posRadius.w;
             const float3 toLight = light.posRadius.xyz - vertexWorldPos.xyz;
             const float d = length(toLight);
