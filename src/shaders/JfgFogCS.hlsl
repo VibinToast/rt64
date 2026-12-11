@@ -129,7 +129,7 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
             const float d = distance(p, l.posRadius.xyz);
             if (d < l.posRadius.w) {
                 const float fall = 1.0f - d / l.posRadius.w;
-                // Times the Air tab's Glow round lights (tone.y, 0.25 by default): at the old 2, low down in level 168's lamp-lit
+                // Times the Air tab's Glow round lights (tone.y, off by default): at the old 2, low down in level 168's lamp-lit
                 // cave, where the air is thickest, it lit the air into a pale fog over everything (owner, 2026-12-10).
                 light += pow(max(l.colorInner.rgb, 0.0f), 2.2f) * fall * fall * 2.0f * f.tone.y;
             }

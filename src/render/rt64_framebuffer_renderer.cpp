@@ -188,7 +188,7 @@ std::atomic<float> rt64_jfg_hifi_cloud_thickness{ 2800.0f };
 std::atomic<float> rt64_jfg_hifi_wind{ 60.0f };
 std::atomic<float> rt64_jfg_hifi_wind_dir{ 0.6f };
 std::atomic<float> rt64_jfg_hifi_cloud_shadows{ 0.7f };
-std::atomic<float> rt64_jfg_hifi_detail{ 0.25f };
+std::atomic<float> rt64_jfg_hifi_detail{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_parallax{ 1.5f };
 std::atomic<float> rt64_jfg_hifi_occlusion{ 0.5f };
 std::atomic<float> rt64_jfg_hifi_shine{ 1.0f };
@@ -200,7 +200,7 @@ std::atomic<float> rt64_jfg_hifi_sky_tint{ 1.0f }; // JFG PORT: how much of the 
 std::atomic<float> rt64_jfg_hifi_bloom{ 0.3f };
 std::atomic<float> rt64_jfg_hifi_saturation{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_water_dark{ 0.2f }; // High Fidelity water: the least light its deep colour gets
-std::atomic<float> rt64_jfg_hifi_air_glow{ 0.25f }; // the air's glow round the level's lights (1: as before 2026-12-10)
+std::atomic<float> rt64_jfg_hifi_air_glow{ 0.0f }; // the air's glow round the level's lights (1: as before 2026-12-10)
 std::atomic<float> rt64_jfg_hifi_film{ 0.0f }; // the tone curve: 0 the game's colours with highlights rolled off, 1 ACES
 std::atomic<float> rt64_jfg_hifi_gamma{ 1.0f };
 std::atomic<float> rt64_jfg_hifi_lift[3];
