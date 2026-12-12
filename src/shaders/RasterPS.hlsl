@@ -303,9 +303,11 @@ float jfgNoise(float2 pixel, float frame) {
 // on a golden-angle spiral turned by the pixel's noise. Four spread over the disc first; only where they disagree (a
 // shadow's edge) the other twelve, so lit and fully shadowed pixels cost four rays (two first left a dither along the
 // edges, where some pixels stopped early and their neighbours didn't). Far from the camera (where a soft edge is
-// narrower than a pixel) one ray to the light's middle.
-float jfgRaySoft(float3 p, float3 n, float3 target, float gap, float radius) {
-    if ((radius <= 0.01f) || ((jfgViewDistance > 2500.0f) && (jfgFrame[0].rays.w > 0.5f))) {
+// narrower than a pixel) one ray to the light's middle. blur: the rays also start from points over a disc of that radius
+// on p's surface, as a shadow map's filter does: the edge fades over that width and the shadow's middle stays dark (a
+// bigger light alone washed a torch's shadow out before its edge was as soft as High Fidelity off has it).
+float jfgRaySoft(float3 p, float3 n, float3 target, float gap, float radius, float blur = 0.0f) {
+    if (((radius <= 0.01f) && (blur <= 0.01f)) || ((jfgViewDistance > 2500.0f) && (jfgFrame[0].rays.w > 0.5f))) {
         return jfgRayLit(p, n, target, gap);
     }
 
@@ -313,6 +315,9 @@ float jfgRaySoft(float3 p, float3 n, float3 target, float gap, float radius) {
     const float3 helper = (abs(dir.y) < 0.99f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
     const float3 right = normalize(cross(helper, dir));
     const float3 up = cross(dir, right);
+    const float3 nn = (dot(n, n) > 0.5f) ? normalize(n) : dir;
+    const float3 along = normalize(cross((abs(nn.y) < 0.99f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f), nn));
+    const float3 across = cross(nn, along);
     // High Fidelity: the same pattern at every pixel unless its temporal anti-aliasing smooths the noise (without, it read as
     // grain); with it, turned per pixel and frame, so a wide soft edge (its bigger lights) blends instead of showing sixteen
     // stepped copies of the shadow.
@@ -327,7 +332,10 @@ float jfgRaySoft(float3 p, float3 n, float3 target, float gap, float radius) {
         const uint k = ((i & 3) << 2) | (i >> 2); // 0, 4, 8, 12 first: spread from the middle to the edge
         const float r = radius * sqrt((float(k) + 0.5f) / 16.0f);
         const float a = float(k) * 2.39996323f + turn;
-        lit += jfgRayLit(p, n, target + (right * cos(a) + up * sin(a)) * r, gap);
+        // The surface's disc by another spiral (turned half way round), so start and end don't move together.
+        const float rb = blur * sqrt((float(k) + 0.5f) / 16.0f);
+        const float b = a + 3.14159265f;
+        lit += jfgRayLit(p + (along * cos(b) + across * sin(b)) * rb, n, target + (right * cos(a) + up * sin(a)) * r, gap);
         count += 1.0f;
     }
 
@@ -515,7 +523,10 @@ float jfgShadowVisibility(float3 p, float3 n, JfgLight light, float darkness) {
         const float inner = min(light.colorInner.w, radius - 1.0f);
         const float strength = max(light.colorInner.r, max(light.colorInner.g, light.colorInner.b)) * saturate((radius - d) / max(radius - inner, 1.0f));
         const float size = ((strength > 0.15f) || (jfgFrame[0].rays.w < 0.5f)) ? jfgFrame[0].rays.x : 0.0f;
-        return 1.0f - darkness * jfgRayGraze(p, n, rayTarget) * (1.0f - jfgRaySoft(p, n, rayTarget, max(light.shadow.y, 12.0f), size));
+        // High Fidelity: rays.x is how wide the edge fades (hifi_light_size), over the surface, from a small light.
+        const bool hifiEdge = jfgFrame[0].hifi.w > 0.5f;
+        return 1.0f - darkness * jfgRayGraze(p, n, rayTarget) * (1.0f - jfgRaySoft(p, n, rayTarget, max(light.shadow.y, 12.0f),
+            hifiEdge ? min(size, 4.0f) : size, hifiEdge ? size : 0.0f));
     }
 #endif
     const uint row = uint(light.shadow.x + 0.5f);
