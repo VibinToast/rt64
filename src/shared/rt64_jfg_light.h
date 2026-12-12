@@ -138,7 +138,8 @@ namespace interop {
         float4 skyLayers[25];
         float4 fireLight[2]; // how bright each fire's light is now (1 = its average; 1 too when that light is held steady), four a row
         float4 tone;         // x = the tone curve's Film look (0 the game's colours, 1 ACES; BloomPS hifiTone), for the painted sky's undoing; y = the air's glow round the level's lights (JfgFogCS); z = the least light High Fidelity's water gets (RasterPS); w = physically based shine on (RasterPS jfgPbr)
-        float4 water2;       // High Fidelity's water: x = its tint (0-1): the deep colour's hue laid over the body at its brightness (RasterPS jfgHifiWater)
+        float4 hifiLook;     // x = High Fidelity's water tint (0-1): the deep colour's hue laid over the body at its brightness (RasterPS
+                             // jfgHifiWater); y = how much of the game's fog the level's see-through parts keep (0-1, RasterPS)
     };
 
     // JFG PORT: an irradiance probe of the ray-traced indirect light (JfgProbeCS.hlsl): the light coming from the six

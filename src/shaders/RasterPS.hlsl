@@ -1451,11 +1451,11 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     // The Water tab's Tint: the deep colour's hue over all of it, at the body's own brightness and a little brighter (as the game's
     // see-through water brightens what it covers). A flat colour, not the game's water picture, which animates: a shallow river
     // showed its sandy bed almost untouched, khaki where the game has it bright cyan (owner, 2026-12-11, level 47).
-    if (f.water2.x > 0.0f) {
+    if (f.hifiLook.x > 0.0f) {
         const float3 lum = float3(0.2126f, 0.7152f, 0.0722f);
         const float3 hue = f.hifi10.rgb / max(max(f.hifi10.r, max(f.hifi10.g, f.hifi10.b)), 1e-3f);
-        const float3 tinted = hue * (dot(body, lum) / max(dot(hue, lum), 1e-3f)) * (1.0f + 2.2f * f.water2.x); // at 100 % about Modern's brightness there (level 47's river)
-        body = lerp(body, tinted, f.water2.x);
+        const float3 tinted = hue * (dot(body, lum) / max(dot(hue, lum), 1e-3f)) * (1.0f + 2.2f * f.hifiLook.x); // at 100 % about Modern's brightness there (level 47's river)
+        body = lerp(body, tinted, f.hifiLook.x);
     }
     // The ripples' own light and shade, faintly: their sides towards the sun let more of it in. Without it a calm surface over
     // a plain bed, mirroring nothing, doesn't show at all.
@@ -2268,9 +2268,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
     // everything far off under High Fidelity's light (the owner turned the Air off and the islands went lavender; so did a
     // level started on Low before its air could run).
     // The level's see-through glows (above) keep it: the game's light shafts are pale with it, and faded to nearly nothing
-    // without (level 92's landing pad).
-    if (((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && Blender::usesStandardFogCycle(otherMode) && !jfgGlowHere) {
-        blInputs.shadeAlpha = 0.0f;
+    // without (level 92's landing pad). How much they keep is the Air tab's "Game's fog on see-through parts" (hifiLook.y): all
+    // of it on a level's far foliage cards (see-through, not cut out) fogged them flat teal while the solid cliffs beside them
+    // took only the air (owner, 2026-12-11, level 47: "fog is still not consistent with the wall not getting a fog").
+    if (((gConstants.padding.x & RASTER_JFG_LINEAR) != 0) && Blender::usesStandardFogCycle(otherMode)) {
+        blInputs.shadeAlpha *= jfgGlowHere ? jfgFrame[0].hifiLook.y : 0.0f;
     }
     resultColor = Blender::run(otherMode, rp.flags, blInputs, combinerColor, false);
     // JFG PORT: a see-through draw's turn before High Fidelity's water is two draws: what is at least half there writes depth,
