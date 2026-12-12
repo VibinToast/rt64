@@ -1253,7 +1253,7 @@ float4 jfgWaterScreenReflection(float3 origin, float3 R, float2 size, float aspe
     return float4(0.0f, 0.0f, 0.0f, 0.0f);
 }
 
-float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbient, float3 lampShine, float tintAlpha = 0.0f) {
+float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbient, float3 lampShine) {
     const JfgFrame f = jfgFrame[0];
     uint width, height;
     jfgWaterPicture.GetDimensions(width, height);
@@ -1448,10 +1448,6 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 deepLight = max(max(max(skyLight + sunLight * saturate(f.sunDir.y) * 0.35f, (bedLight * 0.9f).xxx), lampBright.xxx), f.tone.z.xxx);
     const float3 deep = lerp(f.hifi10.rgb * deepLight * 0.8f * swell, tint * 0.35f, f.hifi10.w);
     float3 body = below * through + deep * (1.0f - through);
-    // The game's colour over the bed as the game lays it, by its own see-through (Water tab's "The game's colour in it"):
-    // a shallow pool otherwise showed its bed almost untouched, grey-green where the game has it bright blue (owner,
-    // 2026-12-11, level 47: "I like the blue more from the water from Modern").
-    body = lerp(body, tint, saturate(f.hifi10.w * tintAlpha));
     // The ripples' own light and shade, faintly: their sides towards the sun let more of it in. Without it a calm surface over
     // a plain bed, mirroring nothing, doesn't show at all.
     if (f.sunDir.w > 0.5f) {
@@ -2523,7 +2519,7 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
         }
         else if (jfgHifiWaterHere) {
             // It replaces what is behind it with the copy of the scene it read, so it covers fully; the game's colour is its tint.
-            resultColor.rgb = jfgHifiWater(vertexWorldPos.xyz, vertexPosition.xy, resultColor.rgb, float(gConstants.padding.x >> 24) / 128.0f, jfgSpecular, resultAlpha.a);
+            resultColor.rgb = jfgHifiWater(vertexWorldPos.xyz, vertexPosition.xy, resultColor.rgb, float(gConstants.padding.x >> 24) / 128.0f, jfgSpecular);
             resultAlpha.a = 1.0f;
         }
 
