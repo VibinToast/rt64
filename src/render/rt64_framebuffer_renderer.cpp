@@ -123,7 +123,7 @@ void rt64_jfg_shaft_set_textures(const std::vector<uint64_t> &hashes) {
 
 // High Fidelity's water: on, ripples, speed, clarity (units), deep colour (rgb), the game's colour, refraction, reflections, foam, caustics, glints,
 // characters' rings.
-std::atomic<float> rt64_jfg_hifi_water[14] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+std::atomic<float> rt64_jfg_hifi_water[15] = { 1.0f, 1.0f, 1.0f, 35.0f, 0.08f, 0.42f, 0.45f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f };
 // ... how many scenes were drawn with it (while that keeps counting, the port leaves out the game's own ripple sprites: the
 // water shows rings itself). A count, not a flag: a game frame's side tasks have no such scene and would clear a flag,
 std::atomic<uint32_t> rt64_jfg_hifi_water_scenes{ 0 };
@@ -4592,6 +4592,7 @@ namespace RT64 {
         frame.hifi9 = { 0.0f, hifiWaterParam(1), hifiWaterParam(2), hifiWaterParam(3) }; // x in endFramebuffers
         frame.hifi10 = { hifiWaterParam(4), hifiWaterParam(5), hifiWaterParam(6), hifiWaterParam(7) };
         frame.hifi11 = { hifiWaterParam(8), hifiWaterParam(9), hifiWaterParam(10), hifiWaterParam(11) };
+        frame.water2 = { std::clamp(hifiWaterParam(14), 0.0f, 1.0f), 0.0f, 0.0f, 0.0f };
         static const char *const hifiWaterDebugEnv = getenv("JFG_HIFI_WATER_DEBUG"); // 1: what's under the water, 2: its depth, 3: the water's body, 4: what it mirrors, 5: how much it mirrors
         frame.hifi12 = { hifiWaterParam(12), (hifiWaterDebugEnv != nullptr) ? float(atof(hifiWaterDebugEnv)) : 0.0f, jfgRayFrame ? 1.0f : 0.0f, 0.0f };
         {

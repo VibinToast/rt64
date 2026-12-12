@@ -106,7 +106,12 @@ void CSMain(uint3 id : SV_DispatchThreadID) {
         const float thickness = (end - start) * rayLength;
         // ... plus the Air tab's extra air (hifi17.z), as thick at every height: thinning from the level's lowest ground, far
         // under a sea, it hardly showed where the level is.
-        const float density = f.hifi15.y * exp(-max(p.y - f.hifi15.w, 0.0f) / f.hifi15.z) + f.hifi17.z;
+        // The extra air starts where the game's fog does (hifi18.x; 600 units without one), fading in over the half before it:
+        // from the camera on, it veiled the ground at the hero's feet as much as the far trees (owner, 2026-12-11, level 47:
+        // "fog is too strong ... notice some part of the level not affected by the fog").
+        const float clearTo = (f.hifi18.x > 1.0f) ? f.hifi18.x : 600.0f;
+        const float extra = f.hifi17.z * smoothstep(clearTo * 0.5f, clearTo, middle * rayLength);
+        const float density = f.hifi15.y * exp(-max(p.y - f.hifi15.w, 0.0f) / f.hifi15.z) + extra;
         float3 light = ambient;
         if (sunOn) {
             float sun = jfgCloudLit(p, f);

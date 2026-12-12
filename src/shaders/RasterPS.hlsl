@@ -1448,6 +1448,15 @@ float3 jfgHifiWater(float3 surface, float2 pixel, float3 tint, float levelAmbien
     const float3 deepLight = max(max(max(skyLight + sunLight * saturate(f.sunDir.y) * 0.35f, (bedLight * 0.9f).xxx), lampBright.xxx), f.tone.z.xxx);
     const float3 deep = lerp(f.hifi10.rgb * deepLight * 0.8f * swell, tint * 0.35f, f.hifi10.w);
     float3 body = below * through + deep * (1.0f - through);
+    // The Water tab's Tint: the deep colour's hue over all of it, at the body's own brightness and a little brighter (as the game's
+    // see-through water brightens what it covers). A flat colour, not the game's water picture, which animates: a shallow river
+    // showed its sandy bed almost untouched, khaki where the game has it bright cyan (owner, 2026-12-11, level 47).
+    if (f.water2.x > 0.0f) {
+        const float3 lum = float3(0.2126f, 0.7152f, 0.0722f);
+        const float3 hue = f.hifi10.rgb / max(max(f.hifi10.r, max(f.hifi10.g, f.hifi10.b)), 1e-3f);
+        const float3 tinted = hue * (dot(body, lum) / max(dot(hue, lum), 1e-3f)) * (1.0f + 2.2f * f.water2.x); // at 100 % about Modern's brightness there (level 47's river)
+        body = lerp(body, tinted, f.water2.x);
+    }
     // The ripples' own light and shade, faintly: their sides towards the sun let more of it in. Without it a calm surface over
     // a plain bed, mirroring nothing, doesn't show at all.
     if (f.sunDir.w > 0.5f) {
